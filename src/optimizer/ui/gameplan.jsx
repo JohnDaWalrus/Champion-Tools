@@ -2,6 +2,7 @@
 import React, { useState } from 'react';
 import { api, plainTeam } from './api.js';
 import { Button, Card, Chip, ErrorBox, LockIcon, Modal, Spinner, Sprite } from './ui.jsx';
+import { isFieldCond, WEATHERS, TERRAINS, SCREENS } from '../lib/fieldConds.js';
 
 export const PLAN_EXAMPLES = [
   'Turn 1 Alcremie uses Decorate on Swampert while Swampert protects.',
@@ -14,6 +15,48 @@ const WHEN_KINDS = [
   ['on_field', 'When a Pokémon is on the field'], ['hp_below', 'When its HP is below'], ['boosted', 'When its partner is boosted'],
   ['always', 'Always'],
 ];
+// Field conditions ("And also when…"): each one is a dropdown row; all of them must hold together with "When".
+const FIELD_CHOICES = [
+  ['weather', 'Weather is…'], ['terrain', 'Terrain is…'], ['tailwind:ours', 'We have Tailwind'], ['tailwind:theirs', 'Opponent has Tailwind'],
+  ['trick_room', 'Trick Room is up'], ['trick_room:not', 'Trick Room is not up'], ['trick_room_left', 'Trick Room turns left ≤'],
+  ['screen:ours', 'We have a screen…'], ['screen:theirs', 'Opponent has a screen…'], ['safeguard:ours', 'We have Safeguard'], ['safeguard:theirs', 'Opponent has Safeguard'],
+];
+const fieldChoiceOf = (w) => {
+  if (w.kind === 'tailwind' || w.kind === 'screen' || w.kind === 'safeguard') return `${w.kind}:${w.side === 'theirs' ? 'theirs' : 'ours'}`;
+  if (w.kind === 'trick_room') return w.not ? 'trick_room:not' : 'trick_room';
+  return w.kind;
+};
+function fieldFromChoice(choice, prev = {}) {
+  const [kind, x] = choice.split(':');
+  if (kind === 'weather') return { kind, value: prev.kind === 'weather' ? prev.value : 'rain' };
+  if (kind === 'terrain') return { kind, value: prev.kind === 'terrain' ? prev.value : 'electric' };
+  if (kind === 'trick_room') return x === 'not' ? { kind, not: true } : { kind };
+  if (kind === 'trick_room_left') return { kind, n: prev.n || 1 };
+  if (kind === 'screen') return { kind, side: x, screen: prev.kind === 'screen' ? prev.screen : 'reflect' };
+  return { kind, side: x };
+}
+function FieldConds({ conds, setConds, sel }) {
+  const set = (i, w) => setConds(conds.map((c, j) => (j === i ? w : c)));
+  return (
+    <div className="space-y-2" data-testid="field-conds">
+      {conds.map((w, i) => (
+        <div key={i} className="flex flex-wrap items-center gap-2" data-testid="field-cond">
+          <span className="text-xs font-bold text-lav-600">AND</span>
+          <select className={`${sel} !w-auto flex-1 min-w-[10rem]`} aria-label="Field condition" value={fieldChoiceOf(w)} onChange={(e) => set(i, fieldFromChoice(e.target.value, w))}>
+            {FIELD_CHOICES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+          {w.kind === 'weather' && <select className={`${sel} !w-auto`} aria-label="Weather" value={w.value} onChange={(e) => set(i, { ...w, value: e.target.value })}>{Object.entries(WEATHERS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>}
+          {w.kind === 'terrain' && <select className={`${sel} !w-auto`} aria-label="Terrain" value={w.value} onChange={(e) => set(i, { ...w, value: e.target.value })}>{Object.entries(TERRAINS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>}
+          {w.kind === 'screen' && <select className={`${sel} !w-auto`} aria-label="Screen" value={w.screen} onChange={(e) => set(i, { ...w, screen: e.target.value })}>{Object.entries(SCREENS).map(([k, l]) => <option key={k} value={k}>{k === 'any' ? 'Any screen' : l}</option>)}</select>}
+          {w.kind === 'trick_room_left' && <select className={`${sel} !w-auto`} aria-label="Turns left" value={w.n} onChange={(e) => set(i, { ...w, n: Number(e.target.value) })}>{[1, 2, 3, 4].map((k) => <option key={k} value={k}>{k} turn{k > 1 ? 's' : ''}</option>)}</select>}
+          <button type="button" className="text-xs text-rose-600 font-semibold px-2 py-1" onClick={() => setConds(conds.filter((_, j) => j !== i))} aria-label="Remove condition">Remove</button>
+        </div>
+      ))}
+      <button type="button" className="text-sm font-semibold text-violet-700" onClick={() => setConds([...conds, { kind: 'tailwind', side: 'theirs' }])} data-testid="add-field-cond">+ And also when… (weather, terrain, Tailwind, Trick Room, screens)</button>
+    </div>
+  );
+}
+
 const ACTIONS = [['move', 'Uses a move'], ['protect', 'Protects'], ['mega', 'Mega Evolves'], ['switch', 'Switches out'], ['avoid', 'Never uses']];
 const PRIORITY = [[1, 'Nice to have'], [2, 'Important'], [3, 'Must do']];
 
@@ -30,13 +73,15 @@ const levelStyle = {
 // ---------------------------------------------------------------- rule builder
 function BuilderForm({ team, initial, onSave, onCancel }) {
   const names = team.pokemon.map((m) => m.species);
-  const firstWhen = (initial?.when || [])[0];
+  const nonField = (initial?.when || []).filter((w) => !isFieldCond(w));
+  const firstWhen = nonField[0];
+  const [fieldConds, setFieldConds] = useState((initial?.when || []).filter(isFieldCond));
   const [who, setWho] = useState(initial?.who || names[0] || '');
   const [action, setAction] = useState(initial?.action || 'move');
   const [moves, setMoves] = useState(initial?.moves || []);
   const [target, setTarget] = useState(initial?.target || 'foe');
   const [switchTo, setSwitchTo] = useState(initial?.switch_to || '');
-  const [whenKind, setWhenKind] = useState(firstWhen ? (firstWhen.kind === 'turn' && firstWhen.n === 1 ? 'turn1' : firstWhen.kind) : 'turn1');
+  const [whenKind, setWhenKind] = useState(firstWhen ? (firstWhen.kind === 'turn' && firstWhen.n === 1 ? 'turn1' : firstWhen.kind) : (initial ? 'always' : 'turn1'));
   const [n, setN] = useState(firstWhen?.n || 2);
   const [pct, setPct] = useState(firstWhen?.pct || 50);
   const [onField, setOnField] = useState(firstWhen?.species || names[0] || '');
@@ -52,12 +97,12 @@ function BuilderForm({ team, initial, onSave, onCancel }) {
     else if (whenKind === 'on_field') when.push({ kind: 'on_field', species: onField });
     else if (whenKind === 'hp_below') when.push({ kind: 'hp_below', pct: Number(pct) || 50, subject: 'self' });
     else if (whenKind === 'boosted') when.push({ kind: 'boosted', subject: 'ally' });
-    const keep = (initial?.when || []).slice(1); // extra conditions (e.g. "has No Guard") made by the parser stay
+    const keep = nonField.slice(1); // extra conditions (e.g. "has No Guard") made by the parser stay
     const oneTurn = ['turn1', 'turn', 'first_turn_out'].includes(whenKind);
     onSave({
       ...(initial || {}), id: initial?.id || `u${Date.now() % 100000}`, who, action,
       moves: action === 'move' || action === 'avoid' ? moves : [], target: action === 'move' ? target : 'auto',
-      switch_to: action === 'switch' ? switchTo : null, when: [...when, ...keep], once: initial?.once ?? oneTurn,
+      switch_to: action === 'switch' ? switchTo : null, when: [...when, ...keep, ...fieldConds], once: initial?.once ?? oneTurn,
       priority: Number(priority), core: initial?.core ?? true, enabled: true, source: initial?.source === 'combo' ? 'combo' : 'builder',
     });
   };
@@ -86,6 +131,7 @@ function BuilderForm({ team, initial, onSave, onCancel }) {
           </select>
         </label>
       </div>
+      <FieldConds conds={fieldConds} setConds={setFieldConds} sel={sel} />
       {(action === 'move' || action === 'avoid') && (
         <div>
           <div className="text-sm font-semibold text-lav-800 mb-1">Move{action === 'move' ? ' (pick one or more: it uses the best of them)' : ''}</div>
@@ -161,6 +207,16 @@ export function PlanStats({ stats, title = 'Your game plan in battle', before })
           ))}
         </tbody>
       </table>
+      {stats.rules.some((r) => r.field) && (
+        <div className="mt-3" data-testid="field-rule-stats">
+          <div className="text-sm font-bold text-lav-900 mb-1">Rules that wait for the field (weather, Tailwind, Trick Room, screens…)</div>
+          <ul className="text-sm space-y-1">
+            {stats.rules.filter((r) => r.field).map((r) => (
+              <li key={r.id} className="text-lav-800"><span className="font-semibold">{r.label}</span>: the condition came up {r.field.decisions_condition_held} time{r.field.decisions_condition_held === 1 ? '' : 's'} (in {r.field.games_condition_held} of {stats.games} battles); the AI fired it {r.field.times_fired} time{r.field.times_fired === 1 ? '' : 's'}{r.field.fired_when_held_pct != null ? ` (${r.field.fired_when_held_pct}%)` : ''}, it worked {r.field.times_landed}.</li>
+            ))}
+          </ul>
+        </div>
+      )}
       <p className="text-xs text-lav-600 mt-2">"It worked" = the move actually happened (not Fake Out'd, KO'd first, blocked or missed). The plan is a strong preference for the AI, not a script: if a move is impossible it plays normally.</p>
     </Card></div>
   );

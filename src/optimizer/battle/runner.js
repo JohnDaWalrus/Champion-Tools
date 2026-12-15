@@ -69,8 +69,28 @@ async function runBattle(spec) {
   const seed = (spec.seed >>> 0) % 4294967296;
   const s1 = seed & 0xffff; const s2 = (seed >>> 16) & 0xffff;
 
-  const p1 = new ChampionsAI(streams.p1, { seed: [s1, s2, 11, 13], order: spec.orderA, style: spec.styleA, plan: spec.planA });
-  const p2 = new ChampionsAI(streams.p2, { seed: [s2, s1, 17, 19], order: spec.orderB, style: spec.styleB, plan: spec.planB });
+  const battleOf = () => stream.battle;
+  const p1 = new ChampionsAI(streams.p1, { seed: [s1, s2, 11, 13], order: spec.orderA, style: spec.styleA, plan: spec.planA, battle: battleOf });
+  const p2 = new ChampionsAI(streams.p2, { seed: [s2, s1, 17, 19], order: spec.orderB, style: spec.styleB, plan: spec.planB, battle: battleOf });
+  // Test hook: an independent snapshot of the raw battle field at every p1 decision (keyed by request id), taken before the
+  // AI decides, straight from stream.battle (not through the AI's own field code).
+  const fieldSamples = spec.sampleField ? {} : null;
+  if (fieldSamples) {
+    const orig = p1.receiveLine.bind(p1);
+    p1.receiveLine = (line) => {
+      if (line.startsWith('|request|')) {
+        const rq = (p1.reqCount || 0) + 1; // the number the AI gives this request
+        setImmediate(() => {
+          const b = stream.battle; if (!b) return;
+          const me = b.sides[0]; const foe = b.sides[1];
+          const tr = b.field.pseudoWeather.trickroom;
+          fieldSamples[rq] = { turn: b.turn, weather: b.field.weather || '', terrain: b.field.terrain || '', trickroom: tr ? tr.duration : 0,
+            p1: Object.keys(me.sideConditions), p2: Object.keys(foe.sideConditions) };
+        });
+      }
+      return orig(line);
+    };
+  }
   void p1.start();
   void p2.start();
 
@@ -163,7 +183,7 @@ async function runBattle(spec) {
   tel.p1.allyTargeted = p1.supportLog; tel.p2.allyTargeted = p2.supportLog;
   if (p1.planExec) tel.p1.plan = p1.planExec.report();
   if (p2.planExec) tel.p2.plan = p2.planExec.report();
-  return { winner, turns, tel, log: spec.log ? log : undefined, raw: spec.raw ? raw : undefined };
+  return { winner, turns, tel, log: spec.log ? log : undefined, raw: spec.raw ? raw : undefined, ...(fieldSamples ? { field_samples: fieldSamples } : {}) };
 }
 
 async function handle(req) {

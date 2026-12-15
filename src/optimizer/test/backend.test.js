@@ -82,6 +82,22 @@ describe('virtual backend', () => {
     console.log('evo', JSON.stringify({ teams: n, bad, before: res.before_win_rate, after: res.after_win_rate, games: res.validation_games, plan: res.plan_stats.after.executed_pct, changes: ch.changes.length }));
   });
 
+  it('pause holds every pool lane and resume wakes all of them (run finishes)', async () => {
+    hooks.onTeam = null;
+    const job = await backend.startEvolve({ team, generations: 1, population_size: 4, battles_per_eval: 4, seed: 3, rules: [{}, {}, {}, {}, {}, {}] });
+    while (!((_state.jobs.get(job.id).progress || {}).battles_done > 0)) await new Promise((r) => setTimeout(r, 10));
+    await backend.pause(job.id);
+    await new Promise((r) => setTimeout(r, 300));
+    const held = _state.jobs.get(job.id).progress.battles_done;
+    await new Promise((r) => setTimeout(r, 700));
+    expect(_state.jobs.get(job.id).progress.battles_done).toBe(held);
+    expect(_state.jobs.get(job.id).status).toBe('paused');
+    await backend.resume(job.id);
+    const v = await Promise.race([_waitJob(job.id), new Promise((r) => setTimeout(() => r('HUNG'), 120000))]);
+    expect(v).not.toBe('HUNG');
+    expect(v.status).toBe('completed');
+  }, 180000);
+
   it('a Play session runs to the end with decisions recorded and playstyle updated', async () => {
     let s = await backend.playStart(team, 0, false);
     let guard = 0;

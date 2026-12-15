@@ -1,0 +1,53 @@
+Sneasler @ White Herb
+Ability: Unburden
+EVs: 2 HP / 32 Atk / 32 Spe
+Jolly Nature
+- Fake Out
+- Close Combat
+- Dire Claw
+- Protect
+
+Swampert @ Swampertite
+Ability: Torrent
+EVs: 32 HP / 32 Atk / 2 SpD
+Adamant Nature
+- Waterfall
+- High Horsepower
+- Protect
+- Ice Punch
+
+Pelipper @ Focus Sash
+Ability: Drizzle
+EVs: 32 HP / 2 Def / 32 SpA
+Modest Nature
+- Weather Ball
+- Hurricane
+- Tailwind
+- Protect
+
+Alcremie @ Sitrus Berry
+Ability: Aroma Veil
+EVs: 32 HP / 2 Def / 32 SpD
+Calm Nature
+- Decorate
+- Dazzling Gleam
+- Protect
+- Helping Hand
+
+Incineroar @ Safety Goggles
+Ability: Intimidate
+EVs: 32 HP / 2 Atk / 32 SpD
+Careful Nature
+- Fake Out
+- Parting Shot
+- Flare Blitz
+- Throat Chop
+
+Charizard-Mega-Y @ Charizardite Y
+Ability: Drought
+EVs: 2 HP / 32 SpA / 32 Spe
+Timid Nature
+- Heat Wave
+- Solar Beam
+- Weather Ball
+- Protect

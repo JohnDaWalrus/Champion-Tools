@@ -1,3 +1,4 @@
+import { fieldFromBattle, fieldFromTracker } from '../lib/fieldConds.js';
 // ES-module port of backend/battle/ai.js (desktop v5). Logic unchanged; Node-only bits replaced.
 /**
  * Shared battle brain for the Pokémon Champions Optimizer.
@@ -289,12 +290,21 @@ class ChampionsAI extends SD.BattlePlayer {
     this.lastChoice = null;
     this.supportLog = [];
     this.planExec = opts.plan && (opts.plan.rules || []).length ? new planLib.PlanExec(opts.plan) : null;
+    this.battleOf = opts.battle || null; // () => the Showdown Battle, for field conditions (weather, terrain, Tailwind, TR, screens)
+  }
+
+  // The field at decision time, read from the real Battle (it's waiting for our choice, so this is exactly what we act on).
+  fieldState(ctx) {
+    const b = this.battleOf && this.battleOf();
+    if (b && b.field && b.sides) return fieldFromBattle(b, this.tracker.sideId || ctx.mySide);
+    return fieldFromTracker(this.tracker, ctx.mySide, ctx.foeSide);
   }
 
   receiveLine(line) {
     if (line.startsWith('|request|')) {
       const req = JSON.parse(line.slice(9));
       if (req.side) this.tracker.sideId = req.side.id;
+      this.reqCount = (this.reqCount || 0) + 1; // request sequence number (ties plan field marks to test samples)
       this.pending = req;
       // The turn's events arrive right after the request: decide once they've been read.
       setImmediate(() => { if (this.pending === req) { this.pending = null; this.decide(req); } });
@@ -606,7 +616,9 @@ class ChampionsAI extends SD.BattlePlayer {
     let planRules = [];
     if (this.planExec) {
       const field = [...t.actives(ctx.mySide), ...t.actives(ctx.foeSide)].map((s) => planLib.baseId(s.species));
+      this.planExec.curRq = this.reqCount;
       planRules = this.planExec.apply(opts, {
+        fs: this.planExec.needsField ? this.fieldState(ctx) : null,
         me, ally, active, partnerPlan, turn: t.turn, firstTurnOut, incomingAbility: partnerPlan.incomingAbility, field, doubles: ctx.doubles,
         speciesAt: (k) => (req.side.pokemon[k - 1] ? planLib.baseId(speciesOf(req.side.pokemon[k - 1].details)) : ''),
       });

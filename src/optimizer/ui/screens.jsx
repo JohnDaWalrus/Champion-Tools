@@ -6,7 +6,7 @@ import { PlanStats } from './gameplan.jsx';
 import { backgroundNote } from '../../shared/background';
 
 // ---------------------------------------------------------------- home
-export function Home({ team, onImport, onSetup, runs, onOpenRun, onDeleteRun, active, onOpenActive, onEditTeam, runsError, onReloadRuns, planCard = null, onSendCoach = null }) {
+export function Home({ team, onImport, onSetup, runs, onOpenRun, onDeleteRun, active, onOpenActive, onEditTeam, runsError, onReloadRuns, planCard = null, fillCard = null, onSendCoach = null }) {
   const has = team.pokemon.length > 0;
   return (
     <div className="max-w-5xl mx-auto space-y-8">
@@ -45,6 +45,7 @@ export function Home({ team, onImport, onSetup, runs, onOpenRun, onDeleteRun, ac
               <div key={i} className="rounded-2xl bg-lav-50 p-2 flex flex-col items-center">
                 <Sprite species={m.species} size={72} />
                 <div className="text-xs font-semibold text-lav-900 truncate w-full text-center">{m.species}</div>
+                {m.auto && <span className="mt-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold px-2" data-testid="added-badge">Added</span>}
               </div>
             ))}
           </div>
@@ -53,6 +54,7 @@ export function Home({ team, onImport, onSetup, runs, onOpenRun, onDeleteRun, ac
         )}
         <Button className="w-full mt-5 !py-3.5 text-base" onClick={onSetup} disabled={!has}>Set up the evolution</Button>
       </div>
+      {has && fillCard}
       {has && planCard}
 
       <div>

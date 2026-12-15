@@ -1,5 +1,6 @@
 // Port of backend/gameplan.py — plain-English game plan -> rules the battle AI follows.
 import { isDoubles, toId, sortBy, cmpKey, deepCopy, pyRound, FORMATS, canonicalFormat, DEFAULT_FORMAT, stableStringify } from './util.js';
+import { extractField, fieldText, isFieldCond, FIELD_KEYS, WEATHERS, TERRAINS, SCREENS } from './fieldConds.js';
 
 export const PROTECT_MOVES = ['protect', 'detect', 'spikyshield', 'kingsshield', 'banefulbunker', 'silktrap', 'burningbulwark', 'obstruct'];
 export const ALLY_BOOST_PREF = ['decorate', 'coaching', 'helpinghand', 'howl', 'gearup', 'acupressure', 'aromaticmist', 'flowershield', 'magneticflux'];
@@ -114,6 +115,7 @@ export const abilityName = (dex, a) => (dex.getAbility(a) || {}).name ?? a;
 
 // ---------------------------------------------------------------- labels
 function whenText(w, planRules) {
+  if (isFieldCond(w)) return fieldText(w);
   const k = w.kind; const neg = w.not;
   const subj = w.subject === 'ally' ? 'its partner' : 'it';
   if (k === 'turn') return `turn ${w.n ?? 1}`;
@@ -484,7 +486,19 @@ export function parsePlan(dex, team, text, fmt, strength = STRENGTH_DEFAULT, kee
     const clauses = pySplit(sentence, CLAUSE_SPLIT).filter((c) => c && c.trim());
     let prevWhen = [];
     let prevSubject = null;
-    clauses.forEach((clause, ci) => {
+    // Field conditions ("if they set tailwind", "under trick room", "in rain"): a clause that is only a condition applies to
+    // the whole sentence; a condition inside an action clause applies to that clause. The phrases are blanked out first so
+    // "trick room" / "tailwind" / "reflect" aren't read as moves to use.
+    const sentField = [];
+    for (const c of clauses) {
+      const f = extractField(c);
+      if (f.conds.length && !voc.findSpecies(f.text).length && firstActionPos(f.text) === null) {
+        for (const x of f.conds) if (!sentField.some((y) => JSON.stringify(y) === JSON.stringify(x))) sentField.push(x);
+      }
+    }
+    clauses.forEach((clause0, ci) => {
+      const fx = extractField(clause0);
+      const clause = fx.text;
       let produced = 0;
       const mentions = voc.findSpecies(clause);
       let moves = voc.findMoves(clause);
@@ -498,6 +512,7 @@ export function parsePlan(dex, team, text, fmt, strength = STRENGTH_DEFAULT, kee
         when.push(...deepCopy(prevWhen.filter((w) => ['turn', 'first_turn_out', 'from_turn'].includes(w.kind))));
       }
       if (hp) when.push(hp);
+      for (const c of [...fx.conds, ...sentField.filter((x) => !fx.conds.some((y) => y.kind === x.kind && y.side === x.side))]) when.push(deepCopy(c));
       const actionPos = firstActionPos(clause);
       let subj = null;
       let objs = [];
@@ -507,6 +522,8 @@ export function parsePlan(dex, team, text, fmt, strength = STRENGTH_DEFAULT, kee
       }
       const pm = clause.match(PRONOUN);
       if (subj === null && pm && (actionPos === null || pm.index <= actionPos + 1)) subj = lastMentioned;
+      // "protect with Swampert" / "use Facade with Ursaluna"
+      if (subj === null) for (const [pos, mb] of mentions) if (/\bwith\s+$/.test(clause.slice(Math.max(0, pos - 6), pos))) { subj = mb; break; }
       if (subj === null && mentions.length && !objs.length) subj = mentions[0][1];
       if (subj === null && prevSubject !== null && actionPos !== null && !mentions.length) subj = prevSubject;
       objs = objs.filter((o) => o !== subj);
@@ -520,7 +537,7 @@ export function parsePlan(dex, team, text, fmt, strength = STRENGTH_DEFAULT, kee
               const [, stone] = info.possibleMega(mb);
               b.warn(`${mb.species} needs ${stone} to Mega Evolve.`, 'warning', { type: 'set_item', slot: mb.slot, species: mb.species, item: stone, label: `Give ${mb.species} ${stone}` });
             }
-            b.add({ who: mb.species, action: 'mega', priority: 3, once: true, from_text: clause.trim() });
+            b.add({ who: mb.species, action: 'mega', priority: 3, once: true, from_text: clause0.trim() });
             produced++;
           } else if (mega) b.warn(`${mb.species} has no Mega Evolution in Pokémon Champions.`, 'error');
         }
@@ -571,7 +588,7 @@ export function parsePlan(dex, team, text, fmt, strength = STRENGTH_DEFAULT, kee
             const cond = combo ? [{ kind: 'has_ability', subject: 'self', ability: combo.ability }]
               : (sentAbilities.some(([, a]) => toId(a) === 'noguard') ? [{ kind: 'has_ability', subject: 'self', ability: 'No Guard' }] : []);
             b.add({ who: user.species, moves: on, target: 'foe', priority: cond.length ? 2 : 1, core: true,
-              when: [...cond, ...when.filter((w) => w.kind === 'hp_below')], from_text: clause.trim() });
+              when: [...cond, ...when.filter((w) => w.kind === 'hp_below')], from_text: clause0.trim() });
             produced++;
             if (cond.length) {
               b.note(`With ${cond[0].ability}, ${on.join(' / ')} always hit${on.length === 1 ? 's' : ''} (normally 30% accuracy). They still fail `
@@ -604,7 +621,7 @@ export function parsePlan(dex, team, text, fmt, strength = STRENGTH_DEFAULT, kee
             if (!info.doubles) b.warn(`${move} needs a partner on the field: it only works in doubles.`, 'error');
             else {
               b.add({ who: user.species, moves: [move], target: target ? target.species : 'ally', when: deepCopy(when),
-                once: isWhenFirst(when), priority: when.length ? 3 : 2, from_text: clause.trim() });
+                once: isWhenFirst(when), priority: when.length ? 3 : 2, from_text: clause0.trim() });
               produced++;
               if (target && when.length && when[0].kind === 'turn' && when[0].n === 1) b.leads = [user.species, target.species];
             }
@@ -619,9 +636,9 @@ export function parsePlan(dex, team, text, fmt, strength = STRENGTH_DEFAULT, kee
         if (user) {
           if (negated) {
             const pm_ = user.move_ids.filter((m) => PROTECT_MOVES.includes(m)).map((m) => mname(dex, m));
-            b.add({ who: user.species, action: 'avoid', moves: pm_.length ? pm_ : ['Protect'], when: deepCopy(when), priority: 2, core: false, from_text: clause.trim() });
+            b.add({ who: user.species, action: 'avoid', moves: pm_.length ? pm_ : ['Protect'], when: deepCopy(when), priority: 2, core: false, from_text: clause0.trim() });
           } else {
-            b.add({ who: user.species, action: 'protect', when: deepCopy(when), once: isWhenFirst(when), priority: when.length ? 3 : 1, core: !!when.length, from_text: clause.trim() });
+            b.add({ who: user.species, action: 'protect', when: deepCopy(when), once: isWhenFirst(when), priority: when.length ? 3 : 1, core: !!when.length, from_text: clause0.trim() });
           }
           produced++;
         }
@@ -631,7 +648,7 @@ export function parsePlan(dex, team, text, fmt, strength = STRENGTH_DEFAULT, kee
         const user = subj || lastMentioned;
         const setups = user.move_ids.filter((m) => isSetup(dex, m)).map((m) => mname(dex, m));
         if (setups.length) {
-          b.add({ who: user.species, moves: setups, target: 'self', when: deepCopy(when), priority: 2, from_text: clause.trim(), once: isWhenFirst(when) });
+          b.add({ who: user.species, moves: setups, target: 'self', when: deepCopy(when), priority: 2, from_text: clause0.trim(), once: isWhenFirst(when) });
           produced++;
         } else b.warn(`${user.species} has no stat-boosting move on its set.`, 'warning');
       }
@@ -640,7 +657,7 @@ export function parsePlan(dex, team, text, fmt, strength = STRENGTH_DEFAULT, kee
       if (sw && subj !== null) {
         const tgt = voc.findSpecies(sw[1]);
         if (tgt.length) {
-          b.add({ who: subj.species, action: 'switch', switch_to: tgt[0][1].species, when: deepCopy(when), priority: 2, core: false, from_text: clause.trim() });
+          b.add({ who: subj.species, action: 'switch', switch_to: tgt[0][1].species, when: deepCopy(when), priority: 2, core: false, from_text: clause0.trim() });
           produced++;
         }
       }
@@ -650,7 +667,7 @@ export function parsePlan(dex, team, text, fmt, strength = STRENGTH_DEFAULT, kee
         if (!user) { b.warn(`Who should use ${mv}?`, 'warning'); continue; }
         const mid = toId(mv);
         if (negated) {
-          b.add({ who: user.species, action: 'avoid', moves: [mv], when: deepCopy(when), priority: 2, core: false, from_text: clause.trim() });
+          b.add({ who: user.species, action: 'avoid', moves: [mv], when: deepCopy(when), priority: 2, core: false, from_text: clause0.trim() });
           produced++;
           continue;
         }
@@ -660,13 +677,13 @@ export function parsePlan(dex, team, text, fmt, strength = STRENGTH_DEFAULT, kee
         else if ((['normal', 'any', 'adjacentFoe'].includes(mvd.target) && mvd.category !== 'Status') || mvd.target === 'adjacentFoe') target = 'foe';
         else if (['normal', 'any'].includes(mvd.target) && objs.length) target = objs[0].species;
         else if (['normal', 'any'].includes(mvd.target)) target = 'foe';
-        b.add({ who: user.species, moves: [mv], target, when: deepCopy(when), once: isWhenFirst(when), priority: when.length ? 3 : 2, from_text: clause.trim() });
+        b.add({ who: user.species, moves: [mv], target, when: deepCopy(when), once: isWhenFirst(when), priority: when.length ? 3 : 2, from_text: clause0.trim() });
         produced++;
       }
       for (const [, mb] of mentions) lastMentioned = mb;
       if (subj !== null) prevSubject = subj;
       prevWhen = when.length ? when : prevWhen;
-      if (!produced && meaningful(clause, mentions)) b.unparsed.push(clause.trim());
+      if (!produced && meaningful(clause, mentions)) b.unparsed.push(clause0.trim());
     });
   }
   for (const u of b.unparsed) b.warn(`Couldn't turn this into a rule: “${u}”. Add it with the rule builder below if it matters.`, 'info');
@@ -785,6 +802,11 @@ export function validatePlan(dex, team, plan, fmt, extraWarnings = null, extraNo
         if (w.kind === 'turn' || w.kind === 'from_turn') w.n = Math.max(1, Math.trunc(Number(w.n) || 1));
         if (w.kind === 'hp_below') w.pct = Math.max(1, Math.min(99, Math.trunc(Number(w.pct) || 50)));
         if (w.kind === 'partner' || w.kind === 'on_field') { const t = info.byId(w.species || ''); if (t) w.species = t.species; }
+        if (w.kind === 'weather' && !(w.value in WEATHERS)) r.problems.push(`Unknown weather ${w.value ?? 'None'}`);
+        if (w.kind === 'terrain' && !(w.value in TERRAINS)) r.problems.push(`Unknown terrain ${w.value ?? 'None'}`);
+        if (w.kind === 'screen' && !(w.screen in SCREENS)) r.problems.push(`Unknown screen ${w.screen ?? 'None'}`);
+        if (['tailwind', 'screen', 'safeguard'].includes(w.kind)) w.side = w.side === 'theirs' ? 'theirs' : 'ours';
+        if (w.kind === 'trick_room_left') w.n = Math.max(1, Math.min(5, Math.trunc(Number(w.n) || 1)));
       }
     }
     rules.push(r);
@@ -937,7 +959,7 @@ export function battlePlan(plan, dex) {
     if (!['ally', 'foe', 'self', 'auto'].includes(tgt)) { tId = toId(dex.baseSpecies(tgt)); tgt = 'species'; }
     const when = (r.when || []).map((w) => {
       const w2 = {};
-      for (const [k, v] of Object.entries(w)) if (['kind', 'n', 'pct', 'subject', 'not', 'rule'].includes(k)) w2[k] = v;
+      for (const [k, v] of Object.entries(w)) if (['kind', 'n', 'pct', 'subject', 'not', 'rule'].includes(k) || (isFieldCond(w) && FIELD_KEYS.includes(k))) w2[k] = v;
       if (w.ability) w2.ability = toId(w.ability);
       if (w.species) w2.species = toId(dex.baseSpecies(w.species));
       return w2;
@@ -962,18 +984,27 @@ export function planStats(results, plan) {
   const games = results.filter((r) => !('error' in r));
   const per = {};
   for (const r of rules) per[r.id] = { id: r.id, label: r.label || labelRule(r), core: core.includes(r.id), applicable: 0, chosen: 0, landed: 0 };
+  // rules with field conditions also report how often the condition came up and the rule fired (decisions, not just games)
+  const fieldRules = rules.filter((r) => (r.when || []).some(isFieldCond)).map((r) => r.id);
+  const fieldAgg = Object.fromEntries(fieldRules.map((id) => [id, { decisions_condition_held: 0, times_fired: 0, times_landed: 0, games_condition_held: 0, games_fired: 0 }]));
   let exW = 0; let exN = 0; let noW = 0; let noN = 0; let attempted = 0;
   for (const g of games) {
     const p = (((g.tel || {}).p1 || {}).plan) || {};
     const app = new Set(p.applicable_any || []); const cho = new Set(p.chosen_any || []); const lan = new Set(p.landed_any || []);
     for (const rid of Object.keys(per)) { per[rid].applicable += +app.has(rid); per[rid].chosen += +cho.has(rid); per[rid].landed += +lan.has(rid); }
+    for (const rid of fieldRules) {
+      const c = (p.counts || {})[rid] || {}; const a = fieldAgg[rid];
+      a.decisions_condition_held += c.applicable || 0; a.times_fired += c.chosen || 0; a.times_landed += c.landed || 0;
+      a.games_condition_held += +app.has(rid); a.games_fired += +cho.has(rid);
+    }
     const won = g.winner === 1 ? 1.0 : g.winner === 0 ? 0.5 : 0.0;
     if (core.every((rid) => lan.has(rid))) { exW += won; exN += 1; } else { noW += won; noN += 1; }
     if (core.every((rid) => cho.has(rid))) attempted += 1;
   }
   const n = games.length;
   const rows = Object.values(per).map((r) => ({ ...r, applicable_pct: n ? pyRound(100 * r.applicable / n, 1) : 0,
-    chosen_pct: n ? pyRound(100 * r.chosen / n, 1) : 0, landed_pct: n ? pyRound(100 * r.landed / n, 1) : 0 }));
+    chosen_pct: n ? pyRound(100 * r.chosen / n, 1) : 0, landed_pct: n ? pyRound(100 * r.landed / n, 1) : 0,
+    ...(fieldAgg[r.id] ? { field: { ...fieldAgg[r.id], fired_when_held_pct: fieldAgg[r.id].decisions_condition_held ? pyRound(100 * fieldAgg[r.id].times_fired / fieldAgg[r.id].decisions_condition_held, 1) : null } } : {}) }));
   return { games: n, executed: Math.trunc(exN), executed_pct: n ? pyRound(100 * exN / n, 1) : 0,
     attempted_pct: n ? pyRound(100 * attempted / n, 1) : 0,
     win_rate_executed: exN ? pyRound(100 * exW / exN, 1) : null,

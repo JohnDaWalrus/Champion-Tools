@@ -10,6 +10,7 @@ import { TeamBuilder } from './builder.jsx';
 import { AnalysisPanel } from './analysis.jsx';
 import { MetaTab } from './meta.jsx';
 import { FormatInfo, PlayTab } from './round4.jsx';
+import { AutoFillCard } from './autofill.jsx';
 
 const EMPTY_TEAM = { name: 'My Team', format_id: 'vgc_regmd', pokemon: [] };
 const NAV = [['home', 'Evolve'], ['builder', 'Team builder'], ['analysis', 'Analysis'], ['meta', 'Meta'], ['play', 'Play']];
@@ -130,6 +131,7 @@ export function App({ initial = {}, active: tabActive = true }) {
   }, []);
   // ---- team bridge: teams sent from the Coach tab
   const teamRef = useRef(team); teamRef.current = team;
+  const importFillRef = useRef(null);
   const pickUp = useCallback(async () => {
     let t;
     try { t = await takeTeam('optimizer'); } catch (e) { return; }
@@ -141,6 +143,7 @@ export function App({ initial = {}, active: tabActive = true }) {
       const r = await api.importText(t.showdown, fmt, t.name || 'Team from the Coach');
       setTeamRef.current({ ...r.team, format_id: fmt }, true);
       setView('home');
+      importFillRef.current({ ...r.team, format_id: fmt });
       notify(`Got "${r.team.name}" from the Battle Coach${(r.warnings || []).length ? ` (${r.warnings.length} note${r.warnings.length === 1 ? '' : 's'}: ${r.warnings[0]})` : ''}`);
     } catch (e) { notify(`Couldn't read the team from the Coach: ${e.message}`, 'error'); }
   }, []);
@@ -174,6 +177,51 @@ export function App({ initial = {}, active: tabActive = true }) {
     setAnalysis(null);
   };
   const setTeamRef = useRef(null); setTeamRef.current = setTeam;
+  // ---- auto-fill teams with 1–5 Pokémon (after an import, a team from the Coach, or leaving the Team builder)
+  const [fill, setFillState] = useState(() => initial.fill ?? load('pco.fill', null));
+  const [fillBusy, setFillBusy] = useState(false);
+  const setFill = (f) => { setFillState(f); save('pco.fill', f); };
+  const fillRef = useRef(fill); fillRef.current = fill;
+  const autoFill = async (t, skip = (fillRef.current && fillRef.current.skip) || [], quiet = false) => {
+    const n = t.pokemon.length;
+    if (n < 1 || n > 5) return;
+    setFillBusy(true);
+    try {
+      const r = await api.autofill(plainTeam(t), t.format_id || formatId, skip);
+      if (!r.added.length) { if (!quiet) notify('No legal teammates left to add', 'error'); return; }
+      setTeamRef.current({ ...t, pokemon: r.team.pokemon }, true);
+      const keep = ((fillRef.current && fillRef.current.added) || []).filter((a) => t.pokemon.some((m) => m.species === a.species && m.auto));
+      setFill({ added: [...keep, ...r.added], skip });
+      notify(`Added ${r.added.map((a) => a.species).join(', ')} to fill your team`);
+    } catch (e) { notify(`Couldn't fill the team: ${e.message}`, 'error'); } finally { setFillBusy(false); }
+  };
+  const removeAdded = (a) => {
+    const t = teamRef.current;
+    const skip = [...new Set([...((fillRef.current && fillRef.current.skip) || []), a.species])];
+    setTeamRef.current({ ...t, pokemon: t.pokemon.filter((m) => !(m.species === a.species && m.auto)) }, true);
+    setFill({ added: ((fillRef.current && fillRef.current.added) || []).filter((x) => x.species !== a.species), skip });
+  };
+  const swapAdded = async (a, alt) => {
+    const t = teamRef.current;
+    const slot = t.pokemon.findIndex((m) => m.species === a.species && m.auto);
+    if (slot < 0) return;
+    setFillBusy(true);
+    try {
+      const r = await api.autofillSwap(plainTeam(t), t.format_id || formatId, slot, alt.species);
+      setTeamRef.current({ ...t, pokemon: r.team.pokemon }, true);
+      const why = alt.why || [];
+      const entry = { ...a, species: alt.species, why, score: alt.score, reason: `Added ${alt.species}: ${why.length ? why.join(', ') : 'a strong pick in this regulation'}`,
+        alternatives: [{ species: a.species, score: a.score, why: a.why }, ...a.alternatives.filter((x) => x.species !== alt.species)] };
+      setFill({ ...(fillRef.current || {}), added: ((fillRef.current && fillRef.current.added) || []).map((x) => (x.species === a.species ? entry : x)) });
+    } catch (e) { notify(e.message, 'error'); } finally { setFillBusy(false); }
+  };
+  importFillRef.current = (t) => { setFill({ added: [], skip: [] }); autoFill(t, [], true); };
+  const importAndFill = (t) => { setFill({ added: [], skip: [] }); setTeam(t, true); autoFill(t, [], true); };
+  const prevView = useRef(view);
+  useEffect(() => {
+    if (prevView.current === 'builder' && view !== 'builder') { const t = teamRef.current; if (t.pokemon.length >= 1 && t.pokemon.length < 6) autoFill(t); }
+    prevView.current = view;
+  }, [view]);
   useEffect(() => { save('pco.rules', rules); }, [rules]);
   useEffect(() => { save('pco.star', star); }, [star]);
   useEffect(() => { save('pco.settings', settings); }, [settings]);
@@ -302,6 +350,7 @@ export function App({ initial = {}, active: tabActive = true }) {
     body = <Home team={team} onImport={() => setImportOpen(true)} onSetup={openWizard} runs={runs} runsError={runsError} onReloadRuns={loadRuns}
       onOpenRun={openRun} onDeleteRun={deleteRun} active={active} onOpenActive={() => setView('run')} onEditTeam={() => setView('builder')}
       onSendCoach={() => sendToCoach(team, team.name)}
+      fillCard={<AutoFillCard team={team} fill={fill} busy={fillBusy} onSwap={swapAdded} onRemove={removeAdded} onFill={() => autoFill(team)} />}
       planCard={<GamePlanCard team={team} setTeam={setPlanTeam} />} />;
   }
 
@@ -313,13 +362,13 @@ export function App({ initial = {}, active: tabActive = true }) {
             <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-violet-600 to-fuchsia-500 text-white flex items-center justify-center text-sm">PC</span>
             <span className="hidden sm:inline">Champions Optimizer</span>
           </button>
-          <nav className="flex flex-wrap gap-1 flex-1 min-w-0">
+          <nav className="order-last basis-full sm:order-none sm:basis-auto flex flex-nowrap gap-1 flex-1 min-w-0 overflow-x-auto" data-testid="opt-nav">
             {NAV.map(([k, label]) => (
-              <button key={k} onClick={() => setView(k)} className={`rounded-full px-3 py-1.5 text-sm font-semibold transition ${navKey === k ? 'bg-white text-violet-700 shadow-sm' : 'text-lav-700 hover:bg-white/70'}`}>{label}</button>
+              <button key={k} onClick={() => setView(k)} className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-sm font-semibold transition ${navKey === k ? 'bg-white text-violet-700 shadow-sm' : 'text-lav-700 hover:bg-white/70'}`}>{label}</button>
             ))}
           </nav>
           <select value={formatId} onChange={(e) => setTeam({ ...team, format_id: e.target.value })} disabled={!!active}
-            className="rounded-full border border-lav-200 bg-white px-3 py-1.5 text-sm">
+            className="ml-auto max-w-full min-w-0 rounded-full border border-lav-200 bg-white px-3 py-1.5 text-sm">
             {Object.entries(status?.formats || { vgc_regmd: { name: 'VGC Reg M-D (Doubles)' }, bss_regmd: { name: 'BSS Reg M-D (Singles)' } })
               .map(([k, f]) => <option key={k} value={k}>{f.name}{f.current ? ' · current' : ''}</option>)}
           </select>
@@ -332,7 +381,7 @@ export function App({ initial = {}, active: tabActive = true }) {
         {body}
       </main>
       <ImportModal open={importOpen} onClose={() => setImportOpen(false)} formatId={formatId}
-        onImported={(t) => { setTeam({ ...t, format_id: formatId }, true); notify(`Imported ${t.pokemon.length} Pokémon`); }} />
+        onImported={(t) => { importAndFill({ ...t, format_id: formatId }); notify(`Imported ${t.pokemon.length} Pokémon`); }} />
       <Modal open={!!copyText} onClose={() => setCopyText(null)} title="Copy for Showdown">
         <textarea readOnly value={copyText || ''} rows={14} className="w-full font-mono text-xs rounded-2xl border border-lav-200 p-3" onFocus={(e) => e.target.select()} />
       </Modal>

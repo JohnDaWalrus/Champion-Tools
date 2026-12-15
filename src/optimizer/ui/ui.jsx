@@ -143,7 +143,7 @@ export const Check = ({ className = 'w-4 h-4' }) => (
 );
 
 // ---------------------------------------------------------------- layout bits
-export function Button({ children, onClick, kind = 'primary', disabled, className = '', title, type = 'button' }) {
+export function Button({ children, onClick, kind = 'primary', disabled, className = '', title, type = 'button', ...rest }) {
   const kinds = {
     primary: 'bg-violet-600 text-white hover:bg-violet-700 shadow-sm shadow-violet-300',
     magenta: 'bg-fuchsia-600 text-white hover:bg-fuchsia-700',
@@ -153,7 +153,7 @@ export function Button({ children, onClick, kind = 'primary', disabled, classNam
     ghost: 'text-lav-700 hover:bg-lav-100',
   };
   return (
-    <button type={type} onClick={onClick} disabled={disabled} title={title}
+    <button type={type} onClick={onClick} disabled={disabled} title={title} {...rest}
       className={`inline-flex items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold transition disabled:opacity-40 disabled:cursor-not-allowed ${kinds[kind]} ${className}`}>
       {children}
     </button>

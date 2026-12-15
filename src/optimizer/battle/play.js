@@ -82,7 +82,7 @@ class Session {
     const seed = (spec.seed >>> 0) || 1;
     const s1 = seed & 0xffff; const s2 = (seed >>> 16) & 0xffff;
     this.seat = new HumanSeat(streams.p1, this);
-    this.ai = new ChampionsAI(streams.p2, { seed: [s2, s1, 17, 19], order: spec.orderB, style: spec.styleB });
+    this.ai = new ChampionsAI(streams.p2, { seed: [s2, s1, 17, 19], order: spec.orderB, style: spec.styleB, battle: () => stream.battle });
     void this.seat.start();
     void this.ai.start();
     (async () => {

@@ -78,6 +78,7 @@ export function Step1({ team, rules, setRules, onBack, onNext, setTeam }) {
               {on && <span className="absolute top-3 right-3 w-7 h-7 rounded-full bg-violet-600 text-white flex items-center justify-center"><Check /></span>}
               <Sprite species={m.species} size={104} />
               <div className="font-bold text-lav-950">{m.species}</div>
+              {m.auto && <span className="rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold px-2" data-testid="added-badge">Added for you</span>}
               <div className="text-xs text-lav-600">{byPlan && !rules[i].keep ? 'Locked by your game plan' : on ? 'Stays in the team' : 'Can be replaced'}</div>
             </button>
           );

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const EXCLUDE_DIRS = new Set(['node_modules', 'dist', '.git', 'engine/.build', 'engine/showdown/node_modules', 'engine/showdown/dist']);
-const EXCLUDE_FILES = [/^public\/icon-\d+\.png$/, /\.log$/, /\.DS_Store$/, /^tsconfig\.tsbuildinfo$/];
+const EXCLUDE_FILES = [/^PORTING_BRIEF\.md$/, /^public\/icon-\d+\.png$/, /\.log$/, /\.DS_Store$/, /^tsconfig\.tsbuildinfo$/];
 const BINARY_EXT = /\.(png|jpe?g|gif|webp|ico|gz|br|zip|wasm|woff2?|ttf|mp4|mp3|pdf|sqlite|db)$/i;
 const files = []; const problems = [];
 (function walk(dir, rel) {

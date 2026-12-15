@@ -18,6 +18,8 @@ export const api = {
   metaTeams: call('metaTeams'),
   importText: call('importText'),
   exportText: call('exportText'),
+  autofill: (team, format_id, skip = []) => call('autofill')(team, format_id, skip),
+  autofillSwap: call('autofillSwap'),
   teamView: call('teamView'),
   analyze: call('analyze'),
   simulate: (team, n = 10, likeMe = false) => call('simulate')(team, n, likeMe),
@@ -95,7 +97,7 @@ export function plainTeam(team) {
     name: team.name, format_id: team.format_id,
     pokemon: (team.pokemon || []).map((m) => ({
       species: m.species, item: m.item || '', ability: m.ability || '', nature: m.nature || 'Serious',
-      moves: (m.moves || []).filter(Boolean), sp: m.sp || {}, gender: m.gender || null,
+      moves: (m.moves || []).filter(Boolean), sp: m.sp || {}, gender: m.gender || null, ...(m.auto ? { auto: true } : {}),
     })),
     game_plan: team.game_plan || null,
   };

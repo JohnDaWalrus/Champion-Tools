@@ -14,6 +14,8 @@ import { listChanges, applyChanges } from './lib/changes.js';
 import { parsePlan, validatePlan, battlePlan, orderRequirements, planStats } from './lib/gameplan.js';
 import { buildPlaystyle } from './lib/playstyle.js';
 import { loadDex, refreshData, resetData } from './lib/data.js';
+import { autofill as autofillTeam, swapIn } from './lib/autofill.js';
+import { validateTeam } from './lib/changes.js';
 
 export class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const err = (status, msg) => new HttpError(status, msg);
@@ -114,13 +116,14 @@ class Job {
   constructor(req) {
     this.id = newId('run-').slice(0, 24);
     this.req = req; this.created_at = nowSec(); this.status = 'starting'; this.error = null; this.progress = {}; this.result = null;
-    this.stopFlag = false; this.paused = false; this._wake = null;
+    this.stopFlag = false; this.paused = false; this._waiters = [];
   }
   gate = async () => {
-    while (this.paused && !this.stopFlag) await new Promise((r) => { this._wake = r; });
+    // every pool lane waits here while paused; all of them must be woken on resume/stop
+    while (this.paused && !this.stopFlag) await new Promise((r) => { this._waiters.push(r); });
     return !this.stopFlag;
   };
-  _resumeWaiters() { const w = this._wake; this._wake = null; if (w) w(); }
+  _resumeWaiters() { const w = this._waiters; this._waiters = []; for (const r of w) r(); }
   pause() { if (['running', 'starting', 'finishing'].includes(this.status)) { this.paused = true; this.status = 'paused'; } }
   resume() { if (this.status === 'paused') { this.paused = false; this.status = this.progress.phase === 'finishing' ? 'finishing' : 'running'; this._resumeWaiters(); } }
   stop() { this.stopFlag = true; this.paused = false; this._resumeWaiters(); if (['running', 'paused', 'starting'].includes(this.status)) this.status = 'finishing'; }
@@ -438,7 +441,33 @@ export const backend = {
     return { team: teamView(dex, team), warnings };
   },
   async exportText(team) { return { text: exportTeam(team422(team)) }; },
-  async teamView(team) { return teamView(await needData(), team422(team)); },
+  // Teams with 1–5 Pokémon: fill the empty slots with teammates that fit (Reg M-D teammate data, plan, type/role gaps)
+  async autofill(team, formatId, skip = []) {
+    const fmt = fmtOf(formatId || team.format_id); const dex = await needUsage(fmt);
+    const t = team422(team);
+    const keepAuto = (team.pokemon || []).map((m) => !!m.auto);
+    const n = t.pokemon.length;
+    if (n < 1 || n > 5) return { team: teamView(dex, t), added: [], errors: validateTeam(dex, fmt, t.pokemon) };
+    const r = autofillTeam(dex, t.pokemon.map((m, i) => ({ ...m, ...(keepAuto[i] ? { auto: true } : {}) })), fmt, team.game_plan || null, { skip });
+    const view = teamView(dex, { ...t, pokemon: r.team });
+    view.pokemon.forEach((m, i) => { if (r.team[i].auto) m.auto = true; });
+    return { team: view, added: r.added.map((a) => ({ ...a, alternatives: a.alternatives.map(({ set, ...x }) => x) })), needs: r.needs, errors: validateTeam(dex, fmt, r.team) };
+  },
+  async autofillSwap(team, formatId, slot, species) {
+    const fmt = fmtOf(formatId || team.format_id); const dex = await needUsage(fmt);
+    const t = team422(team);
+    const auto = (team.pokemon || []).map((m) => !!m.auto);
+    let r;
+    try { r = swapIn(dex, t.pokemon, fmt, slot, species, team.game_plan || null); } catch (e) { throw err(400, e.message); }
+    const view = teamView(dex, { ...t, pokemon: r.team });
+    view.pokemon.forEach((m, i) => { if (auto[i] || i === slot) m.auto = true; });
+    return { team: view, errors: validateTeam(dex, fmt, r.team) };
+  },
+  async teamView(team) {
+    const v = teamView(await needData(), team422(team));
+    (team.pokemon || []).forEach((m, i) => { if (m.auto && v.pokemon[i]) v.pokemon[i].auto = true; }); // auto-filled flag survives
+    return v;
+  },
   async analyze(team) {
     const dex = await needData(); const t = team422(team);
     if (!t.pokemon.length) throw err(400, 'Add at least one Pokémon first');
