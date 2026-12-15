@@ -1,0 +1,759 @@
+{
+ "comment": "Scripted calls of the desktop frontend api (frontend/src/api.ts). record_api.py runs them against the desktop FastAPI backend + Node sim-service; src/coach/backend/golden.api.test.ts replays them through the browser virtual backend and compares. Values {\"$ref\": \"step.path\"} point into earlier responses; {\"$merge\": [a, b]} shallow-merges objects; {\"$text\": \"team1\"} is a test team file.",
+ "reg": "champions-vgc-2026-regmd",
+ "steps": [
+  {
+   "id": "p1",
+   "op": "parseTeam",
+   "args": [
+    {
+     "$text": "team1"
+    },
+    "champions-vgc-2026-regmd"
+   ]
+  },
+  {
+   "id": "p2",
+   "op": "parseTeam",
+   "args": [
+    {
+     "$text": "team2"
+    },
+    "champions-vgc-2026-regmd"
+   ]
+  },
+  {
+   "id": "pClassic",
+   "op": "parseTeam",
+   "args": [
+    "Garchomp @ Choice Scarf\nAbility: Rough Skin\nTera Type: Fire\nEVs: 4 HP / 252 Atk / 252 Spe\nIVs: 0 SpA\nJolly Nature\n- Earthquake\n- Dragon Claw\n- Rock Slide\n- Stomping Tantrum\n\nIncineroar (M) @ Sitrus Berry\nAbility: Intimidate\nShiny: Yes\nEVs: 32 HP / 32 SpD\nCareful Nature\n- Fake Out\n- Knock Off\n- Parting Shot\n- Protect",
+    "champions-vgc-2026-regmd"
+   ]
+  },
+  {
+   "id": "pEmpty",
+   "op": "parseTeam",
+   "args": [
+    "",
+    "champions-vgc-2026-regmd"
+   ]
+  },
+  {
+   "id": "export1",
+   "op": "exportTeam",
+   "args": [
+    {
+     "$ref": "p1.sets"
+    }
+   ]
+  },
+  {
+   "id": "validate2",
+   "op": "validateTeam",
+   "args": [
+    {
+     "$ref": "p2.sets"
+    },
+    "champions-vgc-2026-regmd"
+   ]
+  },
+  {
+   "id": "fill",
+   "op": "fillTeam",
+   "args": [
+    [
+     "Gholdengo",
+     "Incineroar",
+     "Dragonite"
+    ],
+    "champions-vgc-2026-regmd"
+   ]
+  },
+  {
+   "id": "fillBad",
+   "op": "fillTeam",
+   "args": [
+    [
+     "Mewtwo-Not-Real"
+    ],
+    "champions-vgc-2026-regmd"
+   ]
+  },
+  {
+   "id": "usage",
+   "op": "usage",
+   "args": [
+    "champions-vgc-2026-regmd"
+   ]
+  },
+  {
+   "id": "usageSrc",
+   "op": "usageSources",
+   "args": [
+    "champions-vgc-2026-regmd"
+   ]
+  },
+  {
+   "id": "usageTop",
+   "op": "usageTop",
+   "args": [
+    "champions-vgc-2026-regmd"
+   ]
+  },
+  {
+   "id": "usageBss",
+   "op": "usage",
+   "args": [
+    "champions-bss-regmd"
+   ]
+  },
+  {
+   "id": "tMine",
+   "op": "saveTeam",
+   "args": [
+    {
+     "name": "G mine",
+     "kind": "mine",
+     "regulationId": "champions-vgc-2026-regmd",
+     "sets": {
+      "$ref": "p1.sets"
+     }
+    }
+   ]
+  },
+  {
+   "id": "tOpp",
+   "op": "saveTeam",
+   "args": [
+    {
+     "name": "G opp",
+     "kind": "opponent",
+     "regulationId": "champions-vgc-2026-regmd",
+     "sets": {
+      "$ref": "p2.sets"
+     }
+    }
+   ]
+  },
+  {
+   "id": "b",
+   "op": "createBattle",
+   "args": [
+    {
+     "name": "golden",
+     "regulationId": "champions-vgc-2026-regmd",
+     "myTeamId": {
+      "$ref": "tMine.id"
+     },
+     "opponentTeamId": {
+      "$ref": "tOpp.id"
+     },
+     "myBring": [
+      0,
+      1,
+      2,
+      3
+     ],
+     "opponentBring": [
+      0,
+      1,
+      2,
+      3
+     ]
+    }
+   ]
+  },
+  {
+   "id": "bBadReg",
+   "op": "createBattle",
+   "args": [
+    {
+     "regulationId": "nope",
+     "myBring": [
+      0
+     ],
+     "opponentBring": [
+      0
+     ],
+     "mySets": [],
+     "opponentSets": []
+    }
+   ]
+  },
+  {
+   "id": "inspect0",
+   "op": "inspect",
+   "args": [
+    {
+     "$ref": "b.id"
+    }
+   ]
+  },
+  {
+   "id": "bel0",
+   "op": "beliefs",
+   "args": [
+    {
+     "$ref": "b.id"
+    }
+   ]
+  },
+  {
+   "id": "patch1",
+   "op": "patchState",
+   "args": [
+    {
+     "$ref": "b.id"
+    },
+    [
+     {
+      "target": "field",
+      "field": "weather",
+      "value": "rain"
+     },
+     {
+      "target": "field",
+      "field": "weatherTurns",
+      "value": 3
+     },
+     {
+      "target": "mon",
+      "side": 1,
+      "mon": 0,
+      "field": "hpPercent",
+      "value": 62
+     },
+     {
+      "target": "mon",
+      "side": 0,
+      "mon": 1,
+      "field": "boost.atk",
+      "value": 1
+     }
+    ]
+   ]
+  },
+  {
+   "id": "patchBad",
+   "op": "patchState",
+   "args": [
+    {
+     "$ref": "b.id"
+    },
+    [
+     {
+      "target": "mon",
+      "side": 0,
+      "mon": 0,
+      "field": "boost.atk",
+      "value": 9
+     }
+    ]
+   ]
+  },
+  {
+   "id": "reveal1",
+   "op": "reveal",
+   "args": [
+    {
+     "$ref": "b.id"
+    },
+    {
+     "mon": 0,
+     "move": "Flash Cannon"
+    }
+   ]
+  },
+  {
+   "id": "revealBad",
+   "op": "reveal",
+   "args": [
+    {
+     "$ref": "b.id"
+    },
+    {
+     "mon": 0,
+     "move": "Not A Move"
+    }
+   ]
+  },
+  {
+   "id": "bel1",
+   "op": "beliefs",
+   "args": [
+    {
+     "$ref": "b.id"
+    }
+   ]
+  },
+  {
+   "id": "inspect1",
+   "op": "inspect",
+   "args": [
+    {
+     "$ref": "b.id"
+    }
+   ]
+  },
+  {
+   "id": "turn1",
+   "op": "recordTurn",
+   "args": [
+    {
+     "$ref": "b.id"
+    },
+    {
+     "events": [
+      {
+       "type": "sim",
+       "p1Key": {
+        "$ref": "inspect1.p1Actions.0.key"
+       },
+       "p2Key": {
+        "$ref": "inspect1.p2Actions.0.key"
+       },
+       "seed": 9
+      },
+      {
+       "type": "patch",
+       "ops": [
+        {
+         "target": "mon",
+         "side": 1,
+         "mon": 1,
+         "field": "hpPercent",
+         "value": 55
+        }
+       ]
+      }
+     ],
+     "chosenActionKey": {
+      "$ref": "inspect1.p1Actions.0.key"
+     }
+    }
+   ]
+  },
+  {
+   "id": "undo",
+   "op": "undo",
+   "args": [
+    {
+     "$ref": "b.id"
+    }
+   ]
+  },
+  {
+   "id": "undoBad",
+   "op": "undo",
+   "args": [
+    {
+     "$ref": "b.id"
+    }
+   ]
+  },
+  {
+   "id": "redo",
+   "op": "redo",
+   "args": [
+    {
+     "$ref": "b.id"
+    }
+   ]
+  },
+  {
+   "id": "edit0",
+   "op": "editTurn",
+   "args": [
+    {
+     "$ref": "b.id"
+    },
+    0,
+    {
+     "events": [
+      {
+       "type": "sim",
+       "p1Key": {
+        "$ref": "inspect1.p1Actions.0.key"
+       },
+       "p2Key": {
+        "$ref": "inspect1.p2Actions.0.key"
+       },
+       "seed": 9
+      },
+      {
+       "type": "patch",
+       "ops": [
+        {
+         "target": "mon",
+         "side": 1,
+         "mon": 1,
+         "field": "hpPercent",
+         "value": 20
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "stateAt0",
+   "op": "stateAt",
+   "args": [
+    {
+     "$ref": "b.id"
+    },
+    0
+   ]
+  },
+  {
+   "id": "export",
+   "op": "exportBattle",
+   "args": [
+    {
+     "$ref": "b.id"
+    }
+   ]
+  },
+  {
+   "id": "import",
+   "op": "importBattle",
+   "args": [
+    {
+     "$ref": "export"
+    }
+   ]
+  },
+  {
+   "id": "importBad",
+   "op": "importBattle",
+   "args": [
+    {
+     "format": "x"
+    }
+   ]
+  },
+  {
+   "id": "bel2",
+   "op": "beliefs",
+   "args": [
+    {
+     "$ref": "b.id"
+    }
+   ]
+  },
+  {
+   "id": "belFor",
+   "op": "beliefsFor",
+   "args": [
+    {
+     "$ref": "b.state"
+    },
+    {
+     "0": [
+      {
+       "relation": "slower",
+       "speed": 130
+      }
+     ],
+     "3": [
+      {
+       "relation": "faster",
+       "speed": 60,
+       "multiplier": 2.0
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "scInspect",
+   "op": "scenarioInspect",
+   "args": [
+    {
+     "$ref": "b.state"
+    }
+   ]
+  },
+  {
+   "id": "scTurn",
+   "op": "scenarioTurn",
+   "args": [
+    {
+     "state": {
+      "$ref": "b.state"
+     },
+     "seed": 4
+    }
+   ]
+  },
+  {
+   "id": "dmgBand",
+   "op": "damage",
+   "args": [
+    {
+     "regulationId": "champions-vgc-2026-regmd",
+     "attacker": {
+      "set": {
+       "$ref": "p2.sets.2"
+      }
+     },
+     "defender": {
+      "set": {
+       "$ref": "p1.sets.0"
+      }
+     },
+     "moves": [
+      "Extreme Speed",
+      "Outrage",
+      "Fire Punch",
+      "Iron Head"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "dmgNoBand",
+   "op": "damage",
+   "args": [
+    {
+     "regulationId": "champions-vgc-2026-regmd",
+     "attacker": {
+      "set": {
+       "$merge": [
+        {
+         "$ref": "p2.sets.2"
+        },
+        {
+         "item": "Leftovers"
+        }
+       ]
+      }
+     },
+     "defender": {
+      "set": {
+       "$ref": "p1.sets.0"
+      }
+     },
+     "moves": [
+      "Extreme Speed",
+      "Outrage"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "dmgSpecs",
+   "op": "damage",
+   "args": [
+    {
+     "regulationId": "champions-vgc-2026-regmd",
+     "attacker": {
+      "set": {
+       "$merge": [
+        {
+         "$ref": "p1.sets.4"
+        },
+        {
+         "item": "Choice Specs"
+        }
+       ]
+      }
+     },
+     "defender": {
+      "set": {
+       "$ref": "p2.sets.0"
+      }
+     },
+     "moves": [
+      "Heat Wave",
+      "Air Slash"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "dmgAV",
+   "op": "damage",
+   "args": [
+    {
+     "regulationId": "champions-vgc-2026-regmd",
+     "attacker": {
+      "set": {
+       "$ref": "p2.sets.0"
+      }
+     },
+     "defender": {
+      "set": {
+       "$ref": "p2.sets.4"
+      }
+     },
+     "moves": [
+      "Make It Rain",
+      "Shadow Ball"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "dmgNoAV",
+   "op": "damage",
+   "args": [
+    {
+     "regulationId": "champions-vgc-2026-regmd",
+     "attacker": {
+      "set": {
+       "$ref": "p2.sets.0"
+      }
+     },
+     "defender": {
+      "set": {
+       "$merge": [
+        {
+         "$ref": "p2.sets.4"
+        },
+        {
+         "item": "Leftovers"
+        }
+       ]
+      }
+     },
+     "moves": [
+      "Make It Rain",
+      "Shadow Ball"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "dmgKing",
+   "op": "damage",
+   "args": [
+    {
+     "regulationId": "champions-vgc-2026-regmd",
+     "attacker": {
+      "set": {
+       "$ref": "p1.sets.3"
+      }
+     },
+     "defender": {
+      "set": {
+       "$ref": "p1.sets.5"
+      }
+     },
+     "moves": [
+      "Iron Head",
+      "Kowtow Cleave"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "dmgCands",
+   "op": "damageCandidates",
+   "args": [
+    {
+     "state": {
+      "$ref": "b.state"
+     },
+     "opponentIndex": 0,
+     "mine": {
+      "set": {
+       "$ref": "p1.sets.3"
+      }
+     },
+     "moves": [
+      "Kowtow Cleave"
+     ],
+     "maxCandidates": 4
+    }
+   ]
+  },
+  {
+   "id": "pvOts",
+   "op": "replayPreview",
+   "args": [
+    {
+     "log": {
+      "$text": "replay_ots"
+     }
+    }
+   ]
+  },
+  {
+   "id": "pvPlain",
+   "op": "replayPreview",
+   "args": [
+    {
+     "log": {
+      "$text": "replay_plain"
+     }
+    }
+   ]
+  },
+  {
+   "id": "impOts",
+   "op": "replayImport",
+   "args": [
+    {
+     "log": {
+      "$text": "replay_ots"
+     },
+     "perspective": "p1",
+     "saveTeams": true
+    }
+   ]
+  },
+  {
+   "id": "impP2",
+   "op": "replayImport",
+   "args": [
+    {
+     "log": {
+      "$text": "replay_ots"
+     },
+     "perspective": "p2",
+     "turn": 2
+    }
+   ]
+  },
+  {
+   "id": "impPlain",
+   "op": "replayImport",
+   "args": [
+    {
+     "log": {
+      "$text": "replay_plain"
+     },
+     "perspective": "p1"
+    }
+   ]
+  },
+  {
+   "id": "impBad",
+   "op": "replayImport",
+   "args": [
+    {
+     "log": "hello",
+     "perspective": "p1"
+    }
+   ]
+  },
+  {
+   "id": "belImp",
+   "op": "beliefs",
+   "args": [
+    {
+     "$ref": "impPlain.id"
+    }
+   ]
+  },
+  {
+   "id": "missing",
+   "op": "battle",
+   "args": [
+    99999
+   ]
+  }
+ ]
+}

@@ -1,0 +1,32 @@
+/* Battle Coach styles, scoped under .app-coach (the shell wraps the coach in <div class="app-coach dark">).
+   Port of battle-coach/frontend/src/index.css. The shell already paints the dark body background for the coach tab.
+   Utilities are re-emitted after the component layer so utility classes (e.g. "btn py-0.5 text-xs") still override
+   the component classes, as on the desktop, even though this file loads after the shell's stylesheet. */
+@tailwind components;
+@tailwind utilities;
+
+@layer components {
+  .app-coach { @apply text-slate-100; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; color-scheme: dark; }
+  .app-coach .panel { @apply rounded-xl border border-ink-600/70 bg-ink-900/80 backdrop-blur p-3 shadow-lg; }
+  .app-coach .panel-title { @apply font-display text-sm font-bold uppercase tracking-[0.18em] text-neon-cyan mb-2; }
+  .app-coach .btn { @apply inline-flex items-center justify-center gap-1 rounded-lg border border-ink-600 bg-ink-800 px-3 py-1.5 text-sm font-semibold text-slate-100 transition hover:border-neon-cyan hover:text-white disabled:cursor-not-allowed disabled:opacity-40; min-height: 40px; }
+  .app-coach .btn-primary { @apply border-neon-cyan bg-gradient-to-r from-cyan-500 to-fuchsia-600 text-white shadow-glow hover:brightness-110; }
+  .app-coach .btn-danger { @apply border-rose-500/70 text-rose-200 hover:border-rose-400; }
+  .app-coach .input { @apply w-full rounded-md border border-ink-600 bg-ink-950 px-2 py-1 text-sm text-slate-100 placeholder:text-slate-500 focus:border-neon-cyan focus:outline-none; min-height: 40px; }
+  .app-coach textarea.input { min-height: 6rem; }
+  .app-coach .label { @apply text-[11px] font-semibold uppercase tracking-wider text-slate-400; }
+  .app-coach .chip { @apply inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-wide; }
+  .app-coach .tab { @apply rounded-md px-3 py-1.5 text-sm font-semibold text-slate-300 hover:text-white whitespace-nowrap; min-height: 40px; display: inline-flex; align-items: center; }
+  .app-coach .tab-active { @apply bg-ink-700 text-white shadow-glow; }
+  .app-coach :focus-visible { outline: 2px solid #22d3ee; outline-offset: 2px; }
+  .app-coach .sprite { image-rendering: auto; }
+  /* phones: comfortable tap targets for checkboxes/radios and no sideways scrolling from long words */
+  .app-coach input[type='checkbox'], .app-coach input[type='radio'] { width: 1.15rem; height: 1.15rem; }
+  .app-coach { overflow-wrap: break-word; }
+  .app-coach pre { white-space: pre-wrap; }
+}
+
+/* mobile: grid/flex children may shrink below their content width (textareas, long labels) */
+.app-coach .grid > * { min-width: 0; }
+.app-coach textarea { max-width: 100%; }
+.app-coach summary { min-height: 40px; display: list-item; padding-top: 10px; padding-bottom: 6px; cursor: pointer; }

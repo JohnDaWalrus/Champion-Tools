@@ -1,0 +1,589 @@
+// "Virtual backend": the desktop app's FastAPI routes (backend/api/routes.py + jobs.py + play.py + storage.py), implemented
+// in the browser on top of the ported logic. ui/api.js calls these instead of fetch('/api/...'), so the screens are unchanged.
+import { db, newId } from '../shared/db';
+import { TeamAnalyzer } from './lib/analysis.js';
+import { chooseOrder } from './lib/bring.js';
+import { BattlePool, Aborted } from './lib/battlePool.js';
+import { buildMetaTeams, clearMetaCache } from './lib/meta.js';
+import { DEFAULT_FORMAT, FORMATS, NATURES, canonicalFormat, isDoubles, pyRound, toId, deepCopy, nowSec, sortBy } from './lib/util.js';
+import { spriteUrl, teamView, monsView } from './lib/dex.js';
+import { exportTeam, normalizeTeam, parseTeam } from './lib/showdownText.js';
+import { Evolution, estimateBattles, bringSummary, supportUsage } from './lib/evolution.js';
+import { RuleError, compileRules, monFromSet, normalizeRequest } from './lib/rules.js';
+import { listChanges, applyChanges } from './lib/changes.js';
+import { parsePlan, validatePlan, battlePlan, orderRequirements, planStats } from './lib/gameplan.js';
+import { buildPlaystyle } from './lib/playstyle.js';
+import { loadDex, refreshData, resetData } from './lib/data.js';
+
+export class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+const err = (status, msg) => new HttpError(status, msg);
+
+// ------------------------------------------------------------------ state
+const S = {
+  dex: null, info: null, loading: null,
+  sync: { running: false, step: null, done: 0, total: 0, errors: [], finished_at: null },
+  battleFactory: null, pool: null, version: null,
+  jobs: new Map(), plays: new Map(), rate: null, interruptedChecked: false,
+};
+
+/** Test hooks: onTeam(team) sees every team the evolution generates. */
+export const hooks = { onTeam: null };
+
+/** Tests / the app plug in how battles run: makeRunner() -> {runChunk(specs), size, version, terminate?}. */
+export function configureBattles(makeRunner) { S.battleFactory = makeRunner; S.pool = null; }
+let playFactory = null;
+/** createPlaySession(out) (battle/play.js) is loaded lazily so the data-only routes don't pull in the Showdown bundle. */
+async function getPlayFactory() {
+  if (!playFactory) playFactory = (await import('./battle/play.js')).createPlaySession;
+  return playFactory;
+}
+
+export async function dexReady() {
+  if (S.dex) return S.dex;
+  if (!S.loading) {
+    S.loading = loadDex().then(({ dex, info }) => { S.dex = dex; S.info = info; clearMetaCache(); return dex; })
+      .catch((e) => { S.loading = null; S.loadError = String(e.message || e); throw e; });
+  }
+  return S.loading;
+}
+async function reloadDex() { S.loading = null; S.dex = null; S.rate = null; await dexReady(); }
+
+function getPool() {
+  if (S.pool) return S.pool;
+  if (!S.battleFactory) throw err(503, "The battle engine isn't set up in this page.");
+  const r = S.battleFactory();
+  S.version = r.version || null;
+  S.pool = new BattlePool(r.runChunk, r.size, { version: r.version });
+  S.pool.runner = r;
+  return S.pool;
+}
+
+function fmtOf(formatId) {
+  const f = canonicalFormat(formatId);
+  if (!FORMATS[f]) throw err(400, `Unknown format '${f}'`);
+  return f;
+}
+async function needData() {
+  try { return await dexReady(); } catch (e) { throw err(503, `Pokémon data couldn't be loaded: ${e.message || e}`); }
+}
+async function needUsage(fmt) {
+  const dex = await needData();
+  if (!Object.keys((dex.usage[fmt] || {}).entries || {}).length) throw err(503, "Ladder usage for this format isn't in the data. Use Refresh data, or pick another regulation.");
+  return dex;
+}
+function team422(t) { try { return normalizeTeam(t); } catch (e) { throw err(e.status || 422, e.message); } }
+const monToSet = (m) => ({ species: m.species, item: m.item || '', ability: m.ability || '', nature: m.nature || 'Serious', moves: [...(m.moves || [])], sp: { ...(m.sp || {}) } });
+
+// ------------------------------------------------------------------ storage (IndexedDB, collections opt_*)
+const C = { runs: 'opt_runs', checkpoint: 'opt_checkpoint', decisions: 'opt_decisions', sessions: 'opt_play_sessions', settings: 'opt_settings' };
+const storage = {
+  async saveRun(result, summary) { await db.put(C.runs, result.id, { summary, result }); },
+  async listRuns() { return sortBy((await db.values(C.runs)).map((r) => r.summary), (s) => -(s.created_at || 0)); },
+  async getRun(id) { const r = await db.get(C.runs, id); return r ? r.result : null; },
+  async deleteRun(id) { const r = await db.get(C.runs, id); if (!r) return false; await db.del(C.runs, id); return true; },
+  async addDecisions(sid, fmt, recs) {
+    const cur = (await db.get(C.decisions, sid)) || { session_id: sid, format_id: fmt, created_at: nowSec(), records: [] };
+    cur.records.push(...recs.map((r) => ({ ...r, created_at: nowSec() })));
+    await db.put(C.decisions, sid, cur);
+  },
+  async decisions(fmt = null) {
+    const out = [];
+    for (const s of sortBy(await db.values(C.decisions), (x) => x.created_at || 0)) {
+      if (fmt && s.format_id !== fmt) continue;
+      for (const r of s.records) out.push({ ...r, session_id: s.session_id });
+    }
+    return out;
+  },
+  async savePlaySession(id, fmt, opponent) { await db.put(C.sessions, id, { id, created_at: nowSec(), format_id: fmt, opponent, winner: null, turns: null, ended_at: null }); },
+  async endPlaySession(id, winner, turns) { const s = await db.get(C.sessions, id); if (s) await db.put(C.sessions, id, { ...s, winner, turns, ended_at: nowSec() }); },
+  async playSessions() { return sortBy(await db.values(C.sessions), (s) => -(s.created_at || 0)); },
+  async clearPlaystyle() { const n = (await storage.decisions()).length; await db.clear(C.decisions); await db.clear(C.sessions); return n; },
+};
+
+async function currentPlaystyle(strength = 1.0) { return buildPlaystyle(await storage.decisions(null), strength); }
+async function styles(mine, opp) {
+  if (!(mine || opp)) return [null, null];
+  const ps = await currentPlaystyle();
+  if (!ps.policy) return [null, null];
+  return [mine ? ps : null, opp ? ps : null];
+}
+
+// ------------------------------------------------------------------ evolution jobs (jobs.py)
+const ACTIVE = ['starting', 'running', 'paused', 'finishing'];
+class Job {
+  constructor(req) {
+    this.id = newId('run-').slice(0, 24);
+    this.req = req; this.created_at = nowSec(); this.status = 'starting'; this.error = null; this.progress = {}; this.result = null;
+    this.stopFlag = false; this.paused = false; this._wake = null;
+  }
+  gate = async () => {
+    while (this.paused && !this.stopFlag) await new Promise((r) => { this._wake = r; });
+    return !this.stopFlag;
+  };
+  _resumeWaiters() { const w = this._wake; this._wake = null; if (w) w(); }
+  pause() { if (['running', 'starting', 'finishing'].includes(this.status)) { this.paused = true; this.status = 'paused'; } }
+  resume() { if (this.status === 'paused') { this.paused = false; this.status = this.progress.phase === 'finishing' ? 'finishing' : 'running'; this._resumeWaiters(); } }
+  stop() { this.stopFlag = true; this.paused = false; this._resumeWaiters(); if (['running', 'paused', 'starting'].includes(this.status)) this.status = 'finishing'; }
+  view() {
+    const r = this.req;
+    return { id: this.id, status: this.status, error: this.error, created_at: this.created_at, team_name: r.team.name, format_id: r.team.format_id,
+      settings: { generations: r.generations, population_size: r.population_size, battles_per_eval: r.battles_per_eval, ai_plays_like_me: r.ai_plays_like_me, opponents_like_me: r.opponents_like_me },
+      progress: this.progress, result: this.result };
+  }
+}
+const activeJob = () => [...S.jobs.values()].find((j) => ACTIVE.includes(j.status)) || null;
+
+export function summarize(result) {
+  const best = result.best_team;
+  return { id: result.id, created_at: result.created_at, team_name: result.team_name ?? null, format_id: result.format_id ?? null, status: result.status ?? null,
+    before_win_rate: result.before_win_rate, after_win_rate: result.after_win_rate, gain: result.gain,
+    sprites: best.map((m) => ({ species: m.species, sprite: spriteUrl(m.species) })),
+    original_sprites: result.original_team.map((m) => ({ species: m.species, sprite: spriteUrl(m.species) })),
+    generations_run: result.generations_run ?? null, changes: (result.slot_changes || []).filter((c) => c.changed).length,
+    game_plan: !!result.game_plan, plan_executed_pct: ((result.plan_stats || {}).after || {}).executed_pct ?? null,
+    partial: !!result.partial };
+}
+
+async function runJob(job, rules) {
+  const req = job.req;
+  const original = rules.map((r) => r.orig);
+  const dex = S.dex;
+  const report = (p) => {
+    job.progress = p;
+    if (p.phase === 'finishing' && ['running', 'starting'].includes(job.status)) job.status = 'finishing';
+    else if (job.status === 'starting') job.status = 'running';
+  };
+  try {
+    job.status = 'running';
+    let styleMine = null; let styleOpp = null;
+    if (req.ai_plays_like_me || req.opponents_like_me) {
+      const ps = await currentPlaystyle();
+      if (ps.policy) { styleMine = req.ai_plays_like_me ? ps : null; styleOpp = req.opponents_like_me ? ps : null; }
+    }
+    let plan = null;
+    if (req.use_game_plan) {
+      const raw = req.game_plan !== null ? req.game_plan : req.team.game_plan;
+      if (raw && ((raw.rules || []).length || (raw.leads || []).length)) plan = validatePlan(dex, original, raw, req.team.format_id);
+    }
+    const checkpointBase = { id: job.id, created_at: job.created_at, team_name: req.team.name, format_id: req.team.format_id, original_team: original,
+      settings: job.view().settings, game_plan: plan, star: req.star };
+    const evo = new Evolution({ dex, pool: getPool(), fmt: req.team.format_id, original, rules, star: req.star, generations: req.generations,
+      population_size: req.population_size, battles_per_eval: req.battles_per_eval, elite_count: req.elite_count, seed: req.seed,
+      gate: job.gate, stopRequested: () => job.stopFlag, report, onTeam: hooks.onTeam || null, style_mine: styleMine, style_opp: styleOpp, game_plan: plan,
+      onGeneration: async (cp) => {
+        try {
+          await db.put(C.checkpoint, job.id, { ...checkpointBase, generation: cp.generation, best_team: cp.best_team, history: cp.history, log: cp.log,
+            battles_done: cp.battles_done, best_win_rate: job.progress.best_win_rate, baseline_win_rate: job.progress.baseline_win_rate, saved_at: nowSec() });
+        } catch { /* storage full: keep running */ }
+      } });
+    job.evo = evo;
+    const result = await evo.run();
+    Object.assign(result, { id: job.id, created_at: job.created_at, team_name: req.team.name, format_id: req.team.format_id,
+      status: result.stopped_early ? 'stopped' : 'completed', settings: job.view().settings });
+    result.best_team_view = monsView(dex, result.best_team, req.team.format_id);
+    result.original_team_view = monsView(dex, result.original_team, req.team.format_id);
+    job.result = result;
+    await storage.saveRun(result, summarize(result));
+    await db.del(C.checkpoint, job.id);
+    job.status = result.status;
+  } catch (e) {
+    job.error = String((e && e.message) || e) || 'Error';
+    job.status = 'failed';
+    try { await db.del(C.checkpoint, job.id); } catch { /* */ }
+    console.error(e);
+  }
+}
+
+/** A checkpoint left by a page that was closed mid-run becomes an "interrupted" past evolution with the partial best. */
+async function adoptInterrupted() {
+  if (S.interruptedChecked) return;
+  S.interruptedChecked = true;
+  let rows = [];
+  try { rows = await db.values(C.checkpoint); } catch { return; }
+  for (const cp of rows) {
+    if (S.jobs.has(cp.id)) continue;
+    const dex = await dexReady().catch(() => null);
+    const before = cp.baseline_win_rate ?? null; const after = cp.best_win_rate ?? null;
+    const result = {
+      id: cp.id, created_at: cp.created_at, team_name: cp.team_name, format_id: cp.format_id, status: 'interrupted', partial: true,
+      original_team: cp.original_team, best_team: cp.best_team, before_win_rate: before, after_win_rate: after,
+      gain: before != null && after != null ? pyRound(after - before, 1) : 0, validation_games: 0, generations_run: cp.generation, stopped_early: true,
+      history: cp.history || [], log: cp.log || [], battles: cp.battles_done || 0, seconds: null, settings: cp.settings, game_plan: cp.game_plan, star: cp.star,
+      slot_changes: null, change_list: dex ? listChanges(dex, cp.original_team, cp.best_team) : null, per_meta: [], samples: [],
+      best_team_view: dex ? monsView(dex, cp.best_team, cp.format_id) : null, original_team_view: dex ? monsView(dex, cp.original_team, cp.format_id) : null,
+    };
+    const { slotChanges } = await import('./lib/evolution.js');
+    result.slot_changes = slotChanges(cp.original_team, cp.best_team);
+    await storage.saveRun(result, summarize(result));
+    await db.del(C.checkpoint, cp.id);
+  }
+}
+
+// ------------------------------------------------------------------ play sessions (play.py)
+class PlaySession {
+  constructor(o, factory) {
+    Object.assign(this, { fmt: o.fmt, team: o.team, opp: o.opp, opp_name: o.opp_name, doubles: o.doubles, opp_style: !!o.style_b });
+    this.id = newId('play-').slice(0, 24);
+    this.created = this.touched = nowSec();
+    this.log = []; this.state = {}; this.errors = []; this.decisions = 0; this.seq = 0; this.ended = false; this.recordedEnd = false;
+    this.waiters = [];
+    this.session = factory((msg) => this.onMessage(msg));
+    storage.savePlaySession(this.id, o.fmt, o.opp_name).catch(() => {});
+    this.session.handle({ op: 'start', a: o.team, b: o.opp, doubles: o.doubles, seed: o.seed, orderB: o.order_b, styleB: o.style_b });
+  }
+  pushErr(m) { this.errors.push(m); if (this.errors.length > 5) this.errors.shift(); }
+  onMessage(msg) {
+    const t = msg.type;
+    if (t === 'state') {
+      this.log.push(...(msg.log || [])); delete msg.log;
+      if (msg.error) this.pushErr(msg.error);
+      this.state = msg; this.ended = !!msg.ended;
+      if (this.ended && !this.recordedEnd) { this.recordedEnd = true; storage.endPlaySession(this.id, msg.winner ?? null, msg.turn || 0).catch(() => {}); }
+    } else if (t === 'decisions') {
+      const recs = msg.records || [];
+      if (recs.length) { this.pending = (this.pending || Promise.resolve()).then(() => storage.addDecisions(this.id, this.fmt, recs)).catch(() => {}); this.decisions += recs.length; }
+    } else if (t === 'error') this.pushErr(msg.message);
+    this.seq++;
+    for (const w of [...this.waiters]) w();
+  }
+  waitState(afterSeq, timeout = 8000) {
+    return new Promise((resolve) => {
+      const done = () => { clearTimeout(timer); this.waiters = this.waiters.filter((x) => x !== check); resolve(); };
+      const check = () => { if (this.seq > afterSeq && (this.state.request || this.ended || this.errors.length)) done(); };
+      const timer = setTimeout(done, timeout);
+      this.waiters.push(check);
+      check();
+    });
+  }
+  async choose(choice) {
+    if (this.ended) throw err(409, 'The battle is over.');
+    const seq = this.seq;
+    this.errors = [];
+    this.state = { ...this.state, request: null };
+    this.touched = nowSec();
+    this.session.handle({ op: 'choose', choice });
+    await this.waitState(seq);
+    if (this.pending) await this.pending;
+  }
+  async forfeit() {
+    if (this.ended) return;
+    this.errors = [];
+    this.session.handle({ op: 'forfeit' });
+    const t0 = Date.now();
+    while (!this.ended && Date.now() - t0 < 6000) await new Promise((r) => setTimeout(r, 50));
+  }
+  close() { try { this.session.close(); } catch { /* */ } }
+  view(logFrom = 0) {
+    const s = this.state;
+    return { id: this.id, format_id: this.fmt, opponent: this.opp_name, doubles: this.doubles, ended: this.ended, winner: s.winner ?? null, turn: s.turn || 0,
+      request: s.request ?? null, team: s.team || [], foes: s.foes || [], foe_team: s.foe_team || this.opp.map((m) => m.species), field: s.field || {},
+      log: this.log.slice(logFrom), log_total: this.log.length, errors: [...this.errors], decisions_recorded: this.decisions, opponent_plays_like_you: this.opp_style,
+      sprites: Object.fromEntries([...this.team, ...this.opp].map((m) => [m.species, spriteUrl(m.species)])),
+      your_team: this.team.map((m) => ({ species: m.species, item: m.item ?? null, sprite: spriteUrl(m.species) })),
+      opp_team: this.opp.map((m) => ({ species: m.species, item: m.item ?? null, sprite: spriteUrl(m.species) })), alive: true };
+  }
+}
+
+// ------------------------------------------------------------------ versus (routes._versus)
+async function versus(dex, fmt, teams, n, styleMine = null, styleOpp = null, plan = null, onProgress = null) {
+  const meta = buildMetaTeams(dex, fmt);
+  if (!meta.length) throw err(503, "There's no ladder usage for this format, so there are no meta teams to play.");
+  const specs = []; const owners = [];
+  const plans = teams.map((team) => (plan && ((plan.rules || []).length || (plan.leads || []).length) ? validatePlan(dex, team, plan, fmt) : null));
+  teams.forEach((team, ti) => {
+    const bp = plans[ti] ? battlePlan(plans[ti], dex) : null;
+    const preq = plans[ti] ? orderRequirements(plans[ti], team, dex) : null;
+    meta.forEach((mt, i) => {
+      for (let k = 0; k < n; k++) {
+        const seed = 7919 * (k + 1) + i; const variant = seed % 5;
+        const spec = { a: team, b: mt.pokemon, format: fmt, seed, orderA: chooseOrder(dex, team, mt.pokemon, fmt, null, variant, (styleMine || {}).bring_prefs || null, preq),
+          orderB: chooseOrder(dex, mt.pokemon, team, fmt, null, variant), log: k === 0 };
+        if (styleMine) spec.styleA = styleMine.policy;
+        if (styleOpp) spec.styleB = styleOpp.policy;
+        if (bp) spec.planA = bp;
+        specs.push(spec); owners.push([ti, i]);
+      }
+    });
+  });
+  const results = await getPool().run(specs, null, onProgress);
+  return teams.map((team, ti) => {
+    const rows = []; let totalW = 0; let totalN = 0; const allR = [];
+    meta.forEach((mt, i) => {
+      const idx = owners.map((o, j) => (o[0] === ti && o[1] === i ? j : -1)).filter((j) => j >= 0);
+      const rs = idx.map((j) => results[j]);
+      const ok = rs.filter((r) => !r.error);
+      allR.push(...ok);
+      const w = ok.reduce((a, r) => a + (r.winner === 1 ? 1.0 : r.winner === 0 ? 0.5 : 0.0), 0);
+      totalW += w; totalN += ok.length;
+      const sj = idx.find((j) => specs[j].log); const sample = sj !== undefined ? results[sj] : {};
+      rows.push({ name: mt.name, source: mt.source ?? null, pokemon: mt.pokemon.map((m) => ({ species: m.species, sprite: spriteUrl(m.species) })),
+        games: ok.length, win_rate: ok.length ? pyRound(100 * w / ok.length, 1) : null, errors: rs.length - ok.length,
+        bring: bringSummary(rs, idx.map((j) => specs[j].orderA), idx.map((j) => specs[j].orderB), team, mt.pokemon, fmt),
+        sample: { won: sample.winner === 1, turns: sample.turns ?? null, log: sample.log || [], error: sample.error ?? null } });
+    });
+    return { win_rate: totalN ? pyRound(100 * totalW / totalN, 1) : null, games: totalN, matchups: rows, support_usage: supportUsage(allR),
+      plan_stats: plans[ti] ? planStats(allR, plans[ti]) : null };
+  });
+}
+
+function human(seconds) {
+  const m = Math.max(1, Math.round(seconds / 60));
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60); const mm = m % 60;
+  return `${h} h` + (mm ? ` ${mm} min` : '');
+}
+
+/** On-device benchmark (routes.battles_per_second): warm-up, then pool×8 timed battles. One benchmark at a time. */
+export async function battlesPerSecond() {
+  const pool = getPool();
+  if (pool.stats.battles >= 200 && pool.stats.seconds > 0) return pool.stats.battles / pool.stats.seconds;
+  if (S.rate) return S.rate;
+  if (!S.ratePromise) {
+    S.ratePromise = (async () => {
+      const dex = await dexReady();
+      const meta = buildMetaTeams(dex, DEFAULT_FORMAT);
+      if (meta.length < 2) return null;
+      const a = meta[0].pokemon; const b = meta[1].pokemon;
+      const spec = { a, b, format: DEFAULT_FORMAT, orderA: chooseOrder(dex, a, b, DEFAULT_FORMAT), orderB: chooseOrder(dex, b, a, DEFAULT_FORMAT), log: false };
+      // browser workers start with a cold JIT: warm each one up a little more than the desktop's pool×2
+      await pool.run(Array.from({ length: pool.size * 4 }, (_, i) => ({ ...spec, seed: 99000 + i })));
+      const n = pool.size * 8;
+      const t0 = performance.now();
+      const base = 98000 + (Math.floor(Date.now() / 1000) % 1000) * 50;
+      await pool.run(Array.from({ length: n }, (_, i) => ({ ...spec, seed: base + i })));
+      S.rate = n / Math.max(0.01, (performance.now() - t0) / 1000);
+      return S.rate;
+    })().finally(() => { S.ratePromise = null; });
+  }
+  return S.ratePromise;
+}
+
+// ------------------------------------------------------------------ the routes
+export const backend = {
+  async status() {
+    let dex = null;
+    try { dex = await dexReady(); } catch { /* reported below */ }
+    const usage = dex ? Object.fromEntries(Object.keys(FORMATS).map((f) => [f, dex.usageSource(f)])) : {};
+    const engine = { available: !!S.battleFactory, problem: S.battleFactory ? null : "Web Workers aren't available in this browser.",
+      workers: S.pool ? S.pool.size : (S.battleFactory ? null : 0), showdown_version: S.version || (S.info && S.info.engine) || null,
+      battles_run: S.pool ? S.pool.stats.battles : 0, cache_hits: S.pool ? S.pool.stats.cached : 0 };
+    const have_usage = dex ? Object.fromEntries(Object.keys(FORMATS).map((f) => [f, !!Object.keys((dex.usage[f] || {}).entries || {}).length])) : {};
+    return { data: { ...S.sync, have_required: !!dex, have_usage, load_error: S.loadError || null }, counts: dex ? dex.counts() : {}, ready: !!dex && dex.isReady(),
+      engine, formats: FORMATS, default_format: DEFAULT_FORMAT, usage, data_info: S.info };
+  },
+  /** Refresh data in the browser (Showdown master + Reg M-D replays). Runs in the background; poll status(). */
+  async sync() {
+    if (S.sync.running) return { started: false, status: S.sync };
+    S.sync = { running: true, step: 'Starting', done: 0, total: 0, errors: [], finished_at: null };
+    (async () => {
+      try {
+        const r = await refreshData((p) => { S.sync = { ...S.sync, ...p, running: true }; });
+        await reloadDex();
+        S.sync = { ...S.sync, running: false, step: 'Done', errors: r.errors, finished_at: nowSec(), result: r };
+      } catch (e) {
+        S.sync = { ...S.sync, running: false, step: 'Failed', errors: [...(S.sync.errors || []), { key: 'sync', error: String(e.message || e) }], finished_at: nowSec() };
+      }
+    })();
+    return { started: true, status: S.sync };
+  },
+  async resetData() {
+    if (S.sync.running) throw err(409, 'A data refresh is running; wait for it to finish.');
+    await resetData(); await reloadDex();
+    S.sync = { running: false, step: null, done: 0, total: 0, errors: [], finished_at: null };
+    return { reset: true };
+  },
+  async searchPokemon(q = '', formatId = DEFAULT_FORMAT, limit = 60) { return { results: (await needData()).searchPokemon(q || '', fmtOf(formatId), Math.min(500, limit)) }; },
+  async pokemon(species, formatId = DEFAULT_FORMAT) {
+    const d = (await needData()).pokemonDetails(species, fmtOf(formatId));
+    if (!d) throw err(404, `No Pokémon called '${species}'`);
+    return d;
+  },
+  async items(q = '', species = '', formatId = DEFAULT_FORMAT, limit = 150) {
+    const dex = await needData();
+    const res = dex.searchItems(q || '', species || '', fmtOf(formatId), Math.min(600, limit));
+    for (const r of res) r.spritenum = (dex.items[r.id] || {}).spritenum ?? null;
+    return { results: res };
+  },
+  async natures() { return { natures: Object.entries(NATURES).map(([n, v]) => ({ name: n, plus: v[0], minus: v[1] })) }; },
+  async metaUsage(formatId = DEFAULT_FORMAT, limit = 60) {
+    const dex = await needData(); const fmt = fmtOf(formatId);
+    const results = dex.competitivePool(fmt, Math.min(300, limit)).map((p) => {
+      const m = p.meta || {};
+      return { species: p.species, usage: p.usage, sprite: spriteUrl(p.species), types: (dex.getPokemon(p.species) || {}).types || [],
+        items: (m.items || []).slice(0, 5), abilities: (m.abilities || []).slice(0, 3), moves: (m.moves || []).slice(0, 8), teammates: (m.teammates || []).slice(0, 6), spreads: (m.spreads || []).slice(0, 3) };
+    });
+    return { results, source: dex.usageSource(fmt) };
+  },
+  async metaTeams(formatId = DEFAULT_FORMAT) {
+    const fmt = fmtOf(formatId); const dex = await needUsage(fmt);
+    return { teams: buildMetaTeams(dex, fmt).map((t) => ({ name: t.name, source: t.source ?? null, pokemon: t.pokemon.map((m) => ({ ...m, sprite: spriteUrl(m.species) })) })), source: dex.usageSource(fmt) };
+  },
+  async importText(text, formatId, name = 'Imported Team') {
+    const dex = await needData();
+    if (!(text || '').trim()) throw err(400, 'Paste a team in Showdown format first');
+    let team;
+    try { team = parseTeam(text, fmtOf(formatId), name || 'Imported Team'); } catch (e) { throw err(400, `Couldn't read that team: ${e.message || e}`); }
+    const warnings = [];
+    for (const m of team.pokemon) {
+      if (!dex.getPokemon(m.species)) { warnings.push(`Unknown Pokémon: ${m.species}`); continue; }
+      m.species = dex.speciesName(m.species);
+      if (!dex.isLegal(m.species)) warnings.push(`${m.species} isn't legal in Pokémon Champions`);
+      else if (!dex.isLegal(m.species, team.format_id)) warnings.push(`${m.species} is banned in ${FORMATS[fmtOf(team.format_id)].name}`);
+      const learn = dex.learnsetIds(m.species);
+      for (const mv of m.moves) if (learn.size && !learn.has(toId(mv))) warnings.push(`${m.species} can't learn ${mv} in Champions`);
+      if (m.item && !dex.getItem(m.item)) warnings.push(`Unknown item: ${m.item}`);
+      if (m.ability && !dex.speciesAbilities(m.species).includes(m.ability)) warnings.push(`${m.species} can't have ${m.ability}`);
+    }
+    if (!team.pokemon.length) throw err(400, 'No Pokémon found in that text');
+    return { team: teamView(dex, team), warnings };
+  },
+  async exportText(team) { return { text: exportTeam(team422(team)) }; },
+  async teamView(team) { return teamView(await needData(), team422(team)); },
+  async analyze(team) {
+    const dex = await needData(); const t = team422(team);
+    if (!t.pokemon.length) throw err(400, 'Add at least one Pokémon first');
+    return new TeamAnalyzer(dex).analyze(t);
+  },
+  async simulate(team, n = 10, likeMe = false, oppLikeMe = false, useGamePlan = true) {
+    const t = team422(team); const fmt = fmtOf(t.format_id); const dex = await needUsage(fmt);
+    if (!t.pokemon.length) throw err(400, 'Add Pokémon to your team first');
+    const [mine, opp] = await styles(likeMe, oppLikeMe);
+    const res = (await versus(dex, fmt, [t.pokemon.map(monFromSet)], Math.max(1, Math.min(100, n)), mine, opp, useGamePlan ? t.game_plan : null))[0];
+    res.imitation = { mine: !!mine, opponents: !!opp, decisions: (mine || opp || {}).decisions || 0 };
+    return res;
+  },
+  async changes(id) {
+    const r = await runOrJob(id); const dex = await needData();
+    return { changes: listChanges(dex, r.original_team, r.best_team) };
+  },
+  async applyChanges(id, accepted = []) {
+    const r = await runOrJob(id); const fmt = fmtOf(r.format_id); const dex = await needData();
+    const res = applyChanges(dex, fmt, r.original_team, r.best_team, accepted || []);
+    res.team_view = monsView(dex, res.team, fmt);
+    res.format_id = fmt;
+    res.showdown = exportTeam({ name: (r.team_name || 'Team') + ' (your picks)', format_id: fmt, pokemon: res.team.map(monToSet) });
+    return res;
+  },
+  async retest(formatId, teams, labels = [], n = 6, gamePlan = null, likeMe = false, oppLikeMe = false) {
+    const fmt = fmtOf(formatId || DEFAULT_FORMAT); const dex = await needUsage(fmt);
+    if (!teams || !teams.length || teams.length > 4) throw err(400, 'Send 1 to 4 teams');
+    const ts = teams.map((t) => { if (!t || !t.length) throw err(400, 'One of the teams is empty'); return t.map(monToSet); });
+    const [mine, opp] = await styles(likeMe, oppLikeMe);
+    const res = await versus(dex, fmt, ts, Math.max(1, Math.min(60, n)), mine, opp, gamePlan);
+    res.forEach((r, i) => { r.label = i < labels.length ? labels[i] : `Team ${i + 1}`; });
+    return { results: res, games_per_team: res.length ? res[0].games : 0 };
+  },
+  async gameplanParse(body) {
+    const dex = await needData(); const t = team422(body.team); const fmt = fmtOf(t.format_id);
+    if (!t.pokemon.length) throw err(400, 'Add Pokémon to your team first');
+    return parsePlan(dex, t.pokemon.map(monFromSet), body.text || '', fmt, body.strength ?? 0.8, body.keep_rules ?? null, body.unlocked ?? null);
+  },
+  async gameplanValidate(body) {
+    const dex = await needData(); const t = team422(body.team); const fmt = fmtOf(t.format_id);
+    return validatePlan(dex, t.pokemon.map(monFromSet), body.plan || {}, fmt);
+  },
+  async gameplanTest(body) {
+    const t = team422(body.team); const fmt = fmtOf(t.format_id); const dex = await needUsage(fmt);
+    const battles = Math.max(4, Math.min(200, body.battles ?? 24));
+    const nMeta = Math.max(1, buildMetaTeams(dex, fmt).length);
+    const per = Math.max(1, Math.ceil(battles / nMeta));
+    const res = (await versus(dex, fmt, [t.pokemon.map(monFromSet)], per, null, null, body.plan))[0];
+    return { plan_stats: res.plan_stats ?? null, win_rate: res.win_rate, games: res.games, sample: (res.matchups.find((m) => (m.sample || {}).log && m.sample.log.length) || {}).sample || null };
+  },
+  async playStart(team, metaIndex = null, opponentsLikeMe = false, opponent = null, seed = null) {
+    const t = team422(team); const fmt = fmtOf(t.format_id); const dex = await needUsage(fmt);
+    if (!t.pokemon.length) throw err(400, 'Import or build a team first');
+    const me = t.pokemon.map(monFromSet);
+    let opp; let oppName;
+    if (opponent && (opponent.pokemon || []).length) { const o = team422(opponent); opp = o.pokemon.map(monFromSet); oppName = o.name || 'Custom team'; }
+    else {
+      const meta = buildMetaTeams(dex, fmt);
+      if (!meta.length) throw err(503, 'No meta teams for this format.');
+      const i = metaIndex ?? 0;
+      if (!(i >= 0 && i < meta.length)) throw err(400, 'Unknown meta team');
+      opp = meta[i].pokemon; oppName = meta[i].name;
+    }
+    const [, styleB] = await styles(false, opponentsLikeMe);
+    for (const [sid, s] of S.plays) if (s.ended || nowSec() - s.touched > 3 * 3600) { s.close(); S.plays.delete(sid); }
+    while (S.plays.size >= 4) { const oldest = sortBy([...S.plays.values()], (x) => x.touched)[0]; oldest.close(); S.plays.delete(oldest.id); }
+    const factory = await getPlayFactory();
+    const s = new PlaySession({ fmt, team: me, opp, opp_name: oppName, doubles: isDoubles(fmt), order_b: chooseOrder(dex, opp, me, fmt),
+      style_b: (styleB || {}).policy || null, seed: seed ?? (Math.floor(Date.now() / 1000) % 2000000000) }, factory);
+    S.plays.set(s.id, s);
+    await s.waitState(0, 15000);
+    return s.view();
+  },
+  async playState(id, logFrom = 0) { return playOf(id).view(logFrom); },
+  async playChoose(id, choice, logFrom = 0) { const s = playOf(id); await s.choose(String(choice || '').trim()); return s.view(logFrom); },
+  async playForfeit(id) { const s = playOf(id); await s.forfeit(); return s.view(); },
+  async playstyle() { const ps = await currentPlaystyle(); return { ...ps.summary, sessions: (await storage.playSessions()).slice(0, 20) }; },
+  async resetPlaystyle() { return { deleted_decisions: await storage.clearPlaystyle() }; },
+  async estimate(body = {}) {
+    const g = body.generations ?? 100; const p = body.population_size ?? 40; const b = body.battles_per_eval ?? 20; const e = body.elite_count ?? 4;
+    const battles = estimateBattles(g, p, Math.min(e, Math.floor(p / 2)), b);
+    let rate = null;
+    try { rate = await battlesPerSecond(); } catch { rate = null; }
+    const out = { battles, battles_per_second: rate ? pyRound(rate, 1) : null, workers: S.pool ? S.pool.size : null };
+    if (rate) { const low = battles / rate * 0.8; const high = battles / rate * 1.5; Object.assign(out, { seconds_low: pyRound(low), seconds_high: pyRound(high), text: `${human(low)} to ${human(high)}` }); }
+    else out.text = 'Unknown until the battle engine is running';
+    return out;
+  },
+  async options(team) {
+    const dex = await needData(); const t = team422(team); const fmt = fmtOf(t.format_id);
+    const pool = dex.competitivePool(fmt, 120).map((p) => ({ name: p.species, usage: p.usage, sprite: spriteUrl(p.species) }));
+    return { slots: t.pokemon.map((p) => {
+      const name = dex.speciesName(p.species);
+      const u = dex.usageEntry(name, fmt);
+      const abPct = Object.fromEntries((u.abilities || []).map((a) => [a.name, a.pct]));
+      return { species: name, species_options: pool.filter((x) => dex.baseSpecies(x.name) !== dex.baseSpecies(name)),
+        item_options: dex.searchItems('', name, fmt, 400).map((i) => ({ name: i.name, usage: i.usage_pct, spritenum: (dex.items[i.id] || {}).spritenum ?? null })),
+        ability_options: dex.speciesAbilities(name).map((a) => ({ name: a, usage: abPct[a] ?? 0.0 })),
+        move_options: dex.learnset(name, fmt).map((m) => ({ name: m.name, type: m.type, usage: m.usage_pct, category: m.category })),
+        nature_options: Object.entries(NATURES).map(([n, v]) => ({ name: n, plus: v[0], minus: v[1] })) };
+    }) };
+  },
+  async startEvolve(body) {
+    const t = team422(body.team);
+    await needUsage(fmtOf(t.format_id));
+    if (!t.pokemon.length) throw err(400, 'Import or build a team first');
+    let req;
+    try { req = normalizeRequest({ ...body, team: t }); } catch (e) { throw err(e.status || 422, e.message); }
+    let rules;
+    try { rules = compileRules(S.dex, req); } catch (e) { if (e instanceof RuleError) throw err(400, e.message); throw e; }
+    getPool();
+    if (activeJob()) throw err(409, 'An evolution is already running. Stop it or wait for it to finish first.');
+    const job = new Job(req);
+    S.jobs.set(job.id, job);
+    job.promise = runJob(job, rules);
+    return job.view();
+  },
+  async activeEvolve() { const j = activeJob(); return { job: j ? j.view() : null }; },
+  async evolve(id) { return jobOf(id).view(); },
+  async pause(id) { const j = jobOf(id); j.pause(); return j.view(); },
+  async resume(id) { const j = jobOf(id); j.resume(); return j.view(); },
+  async stop(id) { const j = jobOf(id); j.stop(); return j.view(); },
+  async runs() { await adoptInterrupted(); return { runs: await storage.listRuns() }; },
+  async run(id) { const r = await storage.getRun(id); if (!r) throw err(404, 'Evolution not found'); return r; },
+  async deleteRun(id) { if (!(await storage.deleteRun(id))) throw err(404, 'Evolution not found'); return { deleted: true }; },
+};
+
+async function runOrJob(id) {
+  let r = await storage.getRun(id);
+  if (!r) { const j = S.jobs.get(id); r = j ? j.result : null; }
+  if (!r) throw err(404, 'Evolution not found');
+  return r;
+}
+function jobOf(id) {
+  const j = S.jobs.get(id);
+  if (!j) throw err(404, "That evolution isn't running anymore (the page may have been reloaded). Finished ones are in Past evolutions.");
+  return j;
+}
+function playOf(id) {
+  const s = S.plays.get(id);
+  if (!s) throw err(404, "That battle isn't running anymore (the page may have been reloaded). Start a new one.");
+  return s;
+}
+
+/** For tests: wait for a job to finish. */
+export async function _waitJob(id) { const j = S.jobs.get(id); if (j && j.promise) await j.promise; return j ? j.view() : null; }
+export { storage as _storage, S as _state, Aborted };

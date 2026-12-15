@@ -1,0 +1,12 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Shell. Each app scopes its own look under .app-optimizer / .app-coach (see their css files). */
+html, body { margin: 0; min-height: 100%; }
+body { -webkit-tap-highlight-color: transparent; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+html.theme-optimizer body { color: #1f1633; background: radial-gradient(1200px 600px at 50% -200px, #e6dcff 0%, rgba(244,241,254,0) 70%), #f4f1fe; }
+html.theme-coach body { color: #e2e8f0; background: radial-gradient(1200px 600px at 10% -10%, #17204a 0%, transparent 60%), radial-gradient(900px 500px at 110% 0%, #3b0b2e 0%, transparent 55%), #070a14; }
+html.theme-coach { color-scheme: dark; }
+.shell-tab { @apply px-3 py-1.5 rounded-lg text-sm font-semibold transition whitespace-nowrap; }
+.safe-pb { padding-bottom: env(safe-area-inset-bottom); }

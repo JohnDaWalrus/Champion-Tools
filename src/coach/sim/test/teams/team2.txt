@@ -1,0 +1,53 @@
+Gholdengo @ Leftovers
+Ability: Good as Gold
+EVs: 32 HP / 2 SpA / 32 SpD
+Modest Nature
+- Make It Rain
+- Shadow Ball
+- Nasty Plot
+- Protect
+
+Rotom-Wash @ Sitrus Berry
+Ability: Levitate
+EVs: 32 HP / 32 Def / 2 SpA
+Bold Nature
+- Hydro Pump
+- Thunderbolt
+- Will-O-Wisp
+- Protect
+
+Dragonite @ Choice Band
+Ability: Multiscale
+EVs: 2 HP / 32 Atk / 32 Spe
+Adamant Nature
+- Extreme Speed
+- Outrage
+- Fire Punch
+- Iron Head
+
+Pelipper @ Damp Rock
+Ability: Drizzle
+EVs: 32 HP / 32 Def / 2 SpD
+Bold Nature
+- Hurricane
+- Hydro Pump
+- Tailwind
+- Protect
+
+Archaludon @ Assault Vest
+Ability: Stamina
+EVs: 32 HP / 2 SpA / 32 SpD
+Modest Nature
+- Electro Shot
+- Draco Meteor
+- Flash Cannon
+- Dragon Pulse
+
+Farigiraf @ Electric Seed
+Ability: Armor Tail
+EVs: 32 HP / 32 SpA / 2 Def
+Quiet Nature
+- Trick Room
+- Psychic
+- Hyper Voice
+- Helping Hand

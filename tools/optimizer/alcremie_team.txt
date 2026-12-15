@@ -1,0 +1,46 @@
+Alcremie @ Sitrus Berry
+Ability: Sweet Veil
+Bold Nature
+EVs: 252 HP / 252 Def / 4 SpD
+- Decorate
+- Dazzling Gleam
+- Protect
+- Recover
+
+Swampert @ Mystic Water
+Ability: Damp
+Adamant Nature
+EVs: 252 HP / 252 Atk / 4 Spe
+- Liquidation
+- Earthquake
+- Protect
+- Rock Slide
+
+Incineroar @ Safety Goggles
+Ability: Intimidate
+- Fake Out
+- Flare Blitz
+- Parting Shot
+- Knock Off
+
+Garchomp @ Life Orb
+Ability: Rough Skin
+Jolly Nature
+- Earthquake
+- Dragon Claw
+- Protect
+- Rock Slide
+
+Sinistcha @ Leftovers
+Ability: Hospitality
+- Matcha Gotcha
+- Rage Powder
+- Trick Room
+- Protect
+
+Kingambit @ Black Glasses
+Ability: Defiant
+- Kowtow Cleave
+- Sucker Punch
+- Iron Head
+- Protect

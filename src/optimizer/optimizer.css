@@ -1,0 +1,11 @@
+/* Team Optimizer styles, scoped under .app-optimizer (the shell wraps the app in <div class="app-optimizer">).
+   Port of the desktop ui/src/styles.css: the page background/colour now come from the shell (html.theme-optimizer). */
+@tailwind components;
+
+@layer components {
+  .app-optimizer { color: #1f1633; overflow-wrap: anywhere; }
+  .app-optimizer .opt-root { max-width: 100vw; overflow-x: clip; }
+  .app-optimizer .line-clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .app-optimizer input[type='checkbox'], .app-optimizer input[type='radio'] { width: 1.05rem; height: 1.05rem; flex-shrink: 0; }
+  .app-optimizer table { overflow-wrap: normal; }
+}

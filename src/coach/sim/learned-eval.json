@@ -1,0 +1,55 @@
+{
+ "kind": "logistic-regression",
+ "features": [
+  "alive",
+  "hp",
+  "status",
+  "boostsOff",
+  "boostsDef",
+  "speedBoost",
+  "tailwind",
+  "screens",
+  "hazards",
+  "activeHp",
+  "trickRoomXspeed"
+ ],
+ "weights": [
+  0.8248881097710159,
+  0.7697074129516516,
+  -0.10979166861972647,
+  0.28616609689172556,
+  0.07733988894464848,
+  0.06767144176218655,
+  0.13358161237232669,
+  0.09158152062162521,
+  0,
+  0.7601168969129456,
+  0.19103952253575202
+ ],
+ "bias": 0,
+ "trainedAt": "2026-12-15T20:20:25.965Z",
+ "games": 3999,
+ "validation": {
+  "heldOutGames": 1200,
+  "learned": {
+   "positions": 4708,
+   "logLoss": 0.5140491125581991,
+   "accuracy": 0.7364061172472387,
+   "brier": 0.17288710091903048
+  },
+  "handWrittenHeuristic": {
+   "positions": 4708,
+   "logLoss": 0.5499280884793151,
+   "accuracy": 0.7351316907391674,
+   "brier": 0.1828401889830464
+  },
+  "coinFlip": {
+   "positions": 4708,
+   "logLoss": 0.6931471805599839,
+   "accuracy": 0.48853016142735767,
+   "brier": 0.25
+  },
+  "split": "by game, 70/30",
+  "data": "self-play of random 4-Pokémon doubles teams built from Reg M-D replay team-sheet sets; rollout policies; positions after every turn labelled with the final winner"
+ }
+}
