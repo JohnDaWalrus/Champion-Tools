@@ -8,7 +8,7 @@ import { LiveClient, type BattleRef } from '../live/client';
 import { LiveBattle } from '../live/protocol';
 import { useJob, settingsPayload } from '../components/Analysis';
 import { DoThisCard } from '../components/SimpleAnalysis';
-import { LeadAdvisor } from '../components/LeadAdvisor';
+import { LeadAdvisor, LeadHeadline, useLeadAdvice, type PreviewResult } from '../components/LeadAdvisor';
 import { TeamImport } from '../components/TeamImport';
 import { ErrorBox, Sprite } from '../components/ui';
 import { pct } from '../lib/util';
@@ -49,7 +49,10 @@ export function Live() {
   const [jobTurn, setJobTurn] = useState<number>(0);
   const [jobState, setJobState] = useState<BattleState | null>(null); // the exact position the running/finished analysis is about
   const [send, setSend] = useState<{ turn: number; options?: ReplacementOption[]; err?: unknown; busy: boolean } | null>(null);
-  const [preview, setPreview] = useState<{ reg: Regulation; opp: PokemonSet[] } | null>(null);
+  const [preview, setPreview] = useState<{ reg: Regulation; opp: PokemonSet[]; mine: PokemonSet[] } | null>(null);
+  // "Which 4 did you bring?" — per battle room (a Bo3's next game is a new room, so it starts empty)
+  const [brings, setBrings] = useState<Record<string, { species: string[]; confirmed: boolean }>>({});
+  const [bringVer, setBringVer] = useState(0);
   const [follow, setFollow] = useState(true);
   const [sound, setSound] = useState(load(LS_DING) === '1');
   const client = useRef<LiveClient | null>(null);
@@ -75,7 +78,7 @@ export function Live() {
       c.on('room-gone', (_r: string, reason: string) => setMsg(reason)),
       c.on('popup', (m: string) => setMsg(m)),
       c.on('room-ended', () => setVer(v => v + 1)),
-      c.on('next-battle', (_p: string, ref: BattleRef) => { battles.current[ref.roomId] = new LiveBattle(ref.roomId, load(LS_USER)); lastKey.current = ''; setPreview(null); setRoom(ref.roomId); setMsg('Next game started — following it.'); }),
+      c.on('next-battle', (_p: string, ref: BattleRef) => { battles.current[ref.roomId] = new LiveBattle(ref.roomId, load(LS_USER)); lastKey.current = ''; setPreview(null); setState(null); setSend(null); setJobId(null); setBrings(x => { const n = { ...x }; delete n[ref.roomId]; return n; }); setRoom(ref.roomId); setMsg('Next game started — following it. Tell the coach which ones you bring this game.'); }),
     ];
     return () => { offs.forEach(f => f()); c.close(); };
   }, []);
@@ -88,6 +91,7 @@ export function Live() {
       const id = c.join(idOrUrl);
       battles.current[id] = new LiveBattle(id, name.trim());
       setRoom(id); setState(null); setJobId(null); setSend(null); setPreview(null); lastKey.current = '';
+      setBrings(x => { const n = { ...x }; delete n[id]; return n; });
     } catch (e) { setErr(e); }
   };
   const findMine = async () => {
@@ -106,25 +110,46 @@ export function Live() {
 
   const b = room ? battles.current[room] : null;
   const phase = b?.phase;
+  const bring = room ? brings[room] : undefined;
+  const advice = useLeadAdvice(preview?.reg, preview?.mine, preview?.opp, undefined, !!preview);
+  const bringN = preview?.reg.bringSize ?? (b?.gametype === 'singles' ? 3 : 4);
+  const setBring = (species: string[], confirmed: boolean) => { if (!room) return; setBrings(x => ({ ...x, [room]: { species, confirmed } })); if (confirmed) { lastKey.current = ''; setBringVer(v => v + 1); } };
+  // once the battle starts the per-turn advice needs the simulator: stop a background Thorough lead run (keeps the answer)
+  useEffect(() => { if (b?.started && advice.prog) advice.stop(); }, [b?.started, !!advice.prog]); // eslint-disable-line
+  // prefill the bring picker from the lead advice until he taps
+  useEffect(() => {
+    const top = advice.res?.top; if (!top || !preview || !room || (bring && (bring.confirmed || bring.species.length))) return;
+    setBring([...top.lead, ...top.back].map(i => preview.mine[i].species), false);
+  }, [advice.res]); // eslint-disable-line
   // react to the battle: team preview -> lead advice; each turn -> quick analysis; forced switch -> who to send in
   useEffect(() => {
     if (!b || !regs.data) return;
     const reg = regFor(b.formatId || "");
     if (!reg) return;
-    const key = `${b.turn}:${phase}:${b.ended}:${b.started}`;
+    // team preview arrives after joining: include it, or the preview step would be skipped (key unchanged)
+    const key = `${b.turn}:${phase}:${b.ended}:${b.started}:${bringVer}:${b.preview?.p1?.length || 0}:${b.preview?.p2?.length || 0}`;
     if (key === lastKey.current) return;
     lastKey.current = key;
     if (b.ended) { if (jobId) api.cancelJob(jobId).catch(() => {}); if (follow && room) client.current?.followNext(room, b.mySide && name.trim() ? { players: [name.trim()] } : {}); } // follow HIS next game, not the opponent's
     (async () => {
       try {
-        if (!b.started) {
+        {
           const other = b.mySide === 'p2' ? 'p1' : 'p2';
           const opp = (b.preview?.[other] || []).map((m: any) => (typeof m === 'string' ? m : m.species)).filter(Boolean);
-          if (opp.length && !preview) { const r = await api.fillTeam(opp, reg.id); setPreview({ reg, opp: r.sets }); if (sound) ding(); }
-          return;
+          const me = (b.preview?.[b.mySide || 'p1'] || []).map((m: any) => (typeof m === 'string' ? m : m.species)).filter(Boolean);
+          if (opp.length && !preview) {
+            const r = await api.fillTeam(opp, reg.id);
+            // his sets: the pasted team when it matches this preview, else the most-used sets (lead advice still runs)
+            const pasted = mySets && me.length && me.every((sp: string) => mySets.some(x => sameSp(x.species, sp))) ? mySets : null;
+            const mine = pasted || (me.length ? (await api.fillTeam(me, reg.id)).sets : mySets || []);
+            setPreview({ reg, opp: r.sets, mine }); if (sound && !b.started) ding();
+          }
+          if (!b.started) return;
         }
         if (!species.current) { const list = await api.species(reg.id); species.current = Object.fromEntries(list.map(s => [s.name, s])); }
-        const r = await b.toCoachState(mySets, preview?.opp ?? null, reg as any, { guessSet: (sp: string) => api.guessSet(sp, reg.id).then(x => x.set), speciesInfo: species.current || undefined });
+        const myBring = bring?.confirmed ? bring.species : undefined;
+        const r = await b.toCoachState(mySets, preview?.opp ?? null, reg as any, { guessSet: (sp: string) => api.guessSet(sp, reg.id).then(x => x.set), speciesInfo: species.current || undefined,
+          myBring, oppLikely: preview ? likelyOrder(advice.res, preview.opp) : undefined });
         setState(r.state); setWarn(r.warnings || []);
         if (b.ended) return;
         if (jobId) api.cancelJob(jobId).catch(() => {}); // a new turn makes the old answer stale
@@ -140,7 +165,7 @@ export function Live() {
         setJobId(st.jobId); setJobTurn(b.turn); setJobState(r.state);
       } catch (e) { setErr(e); }
     })();
-  }, [ver, phase, regs.data]); // eslint-disable-line
+  }, [ver, phase, regs.data, bringVer]); // eslint-disable-line
   useEffect(() => { if (job.result && sound) ding(); }, [job.result]); // eslint-disable-line
 
   const players = b ? `${b.players?.p1 || 'p1'} vs ${b.players?.p2 || 'p2'}` : '';
@@ -185,11 +210,15 @@ export function Live() {
             <button className="btn py-0.5 text-xs" onClick={stop}>Stop</button>
           </div>
           {!b.mySide && name && b.started && <p className="text-xs text-amber-300">{name} isn’t playing in this battle, so the advice is for {b.players?.p1}.</p>}
-          {preview && !b.started && (mySets
-            ? <LeadAdvisor reg={preview.reg} mine={mySets} opp={preview.opp} onUse={() => {}} />
-            : <div className="panel text-xs" data-testid="live-preview"><div className="mb-1 font-bold">Their team</div>
-                <div className="flex flex-wrap gap-1">{preview.opp.map(s => <span key={s.species} className="flex flex-col items-center"><Sprite species={s.species} size={40} />{s.species}</span>)}</div>
-                <p className="mt-1 text-slate-400">Add your team above to get a lead recommendation.</p></div>)}
+          {preview && !b.started && preview.mine.length > 0 && <LeadHeadline advice={advice} mine={preview.mine} chosen={bring?.confirmed ? preview.mine.map((m, i) => i).filter(i => bring.species.some(x => sameSp(x, preview.mine[i].species))) : undefined}
+            onUse={(idx) => setBring(idx.map(i => preview.mine[i].species), true)} />}
+          {preview && !b.ended && preview.mine.length > 0 && (!bring?.confirmed || !b.started) && (
+            <BringPicker mine={preview.mine} n={bringN} bring={bring} seen={state ? state.sides[0].pokemon.filter((m: any) => !m.unseen).map(m => m.set.species) : []}
+              onChange={(sp) => setBring(sp, false)} onConfirm={(sp) => setBring(sp, true)} started={!!b.started} />
+          )}
+          {preview && bring?.confirmed && b.started && !b.ended && <div className="text-[11px] text-slate-400" data-testid="live-bring-known">You brought: {bring.species.join(', ')} · <button className="text-sky-300 underline" onClick={() => setBring(bring.species, false)}>change</button></div>}
+          {preview && !b.started && <LeadAdvisor reg={preview.reg} mine={preview.mine} opp={preview.opp} advice={advice} onUse={(idx) => setBring(idx.map(i => preview.mine[i].species), true)} />}
+          {preview && !b.started && !mySets && <p className="text-[11px] text-slate-400">Using the most-used sets for your Pokémon. Paste your team above for exact numbers.</p>}
           {b.ended && <div className="panel text-center font-display text-lg" data-testid="live-ended">{b.tie ? 'Tie' : b.winner ? `${b.winner} won` : 'Battle over'} · {b.turn} turns</div>}
           {send && !b.ended && (
             <div className="panel space-y-1 text-sm" data-testid="live-send">
@@ -207,5 +236,38 @@ export function Live() {
         </section>
       )}
     </div>
+  );
+}
+
+const sameSp = (a: string, b: string) => { const n = (x: string) => String(x || '').toLowerCase().replace(/-\*$/, '').replace(/[^a-z0-9]/g, ''); return n(a) === n(b) || n(a).startsWith(n(b)) || n(b).startsWith(n(a)); };
+
+/** Their preview species ordered by how likely the lead advice's opponent model thinks each is brought. */
+function likelyOrder(res: PreviewResult | null, opp: PokemonSet[]): string[] | undefined {
+  const vs = res?.top?.vsOpp; if (!vs?.length) return undefined;
+  const w = opp.map(() => 0);
+  for (const v of vs) for (const i of v.oppBring) if (w[i] !== undefined) w[i] += v.weight;
+  return opp.map((s, i) => ({ s: s.species, w: w[i] })).sort((a, b) => b.w - a.w).map(x => x.s);
+}
+
+/** "Which 4 did you bring?" — tap N; prefilled from the lead advice and the leads seen on turn 1. */
+function BringPicker({ mine, n, bring, seen, onChange, onConfirm, started }: { mine: PokemonSet[]; n: number; bring?: { species: string[]; confirmed: boolean }; seen: string[]; onChange: (sp: string[]) => void; onConfirm: (sp: string[]) => void; started: boolean }) {
+  const cur = Array.from(new Set([...(seen || []).map(s => mine.find(m => sameSp(m.species, s))?.species || s), ...(bring?.species || [])])).filter(sp => mine.some(m => m.species === sp)).slice(0, n);
+  const toggle = (sp: string) => {
+    if (seen.some(s => sameSp(s, sp))) return; // it came out, so it was brought
+    onChange(cur.includes(sp) ? cur.filter(x => x !== sp) : cur.length < n ? [...cur, sp] : cur);
+  };
+  return (
+    <section className={`panel space-y-2 ${started ? 'border-amber-400/60' : ''}`} aria-label="Which did you bring" data-testid="live-bring">
+      <div className="font-display text-base font-bold">Which {n} did you bring?</div>
+      <p className="text-[11px] text-slate-400">{started ? `The coach only suggests switches to Pokémon you brought. Until you confirm, it uses only the ones it has seen (${seen.length} of ${n}).` : 'Tap the ones you picked, then confirm. Prefilled from the lead advice.'}</p>
+      <div className="grid grid-cols-3 gap-1">
+        {mine.map(m => {
+          const on = cur.includes(m.species); const locked = seen.some(s => sameSp(s, m.species));
+          return <button key={m.species} className={`flex flex-col items-center rounded-lg border p-1 text-[11px] ${on ? 'border-neon-cyan bg-cyan-500/15 text-white' : 'border-ink-600 text-slate-400'}`} aria-pressed={on} aria-label={`Brought ${m.species}`} onClick={() => toggle(m.species)}>
+            <Sprite species={m.species} size={36} />{m.species}{locked && <span className="text-[9px] text-emerald-300">seen</span>}</button>;
+        })}
+      </div>
+      <button className="btn btn-primary w-full" disabled={cur.length !== n} onClick={() => onConfirm(cur)}>{cur.length === n ? `These ${n}` : `Pick ${n - cur.length} more`}</button>
+    </section>
   );
 }

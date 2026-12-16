@@ -26,6 +26,7 @@ import { calculateChampions } from './calcChampions.js';
 import { championsGen } from './calcData.js';
 import { buildBattle } from './state.js';
 import { getRegulation, toID } from './ps.js';
+import { battleForme, isFormeOf } from './formes.js';
 
 // Fresh copies every run: the damage function mutates its inputs (e.g. Meteor Beam's +1 Sp. Atk, Intimidate).
 function calcRun(gen, a, d, mv, field) { return calculateChampions(gen, a.clone(), d.clone(), mv.clone(), field.clone()); }
@@ -112,8 +113,13 @@ function calcPokemon(p, forAttack = false) {
   if (toID(opts.ability || '') === 'slowstart' && p.abilityOn !== false) opts.abilityOn = true;
   if (set.gender === 'M' || set.gender === 'F') opts.gender = set.gender;
   let speciesName = mega || set.species;
+  // in-battle forme (Palafin-Hero, Mimikyu-Busted, Aegislash-Blade, Morpeko-Hangry, …)
+  const fm = !mega && p.forme ? battleForme(p.forme) : null;
+  if (fm && isFormeOf(fm.name, set.species) && GEN.species.get(toID(fm.name))) speciesName = fm.name;
   // Stance Change: Aegislash attacks in its Blade forme
   if (forAttack && toID(speciesName) === 'aegislash' && toID(opts.ability || '') === 'stancechange') speciesName = 'Aegislash-Blade';
+  // …and goes back to Shield Forme when it is the target
+  if (!forAttack && toID(speciesName) === 'aegislashblade' && toID(opts.ability || '') === 'stancechange') speciesName = 'Aegislash';
   const mon = new calc.Pokemon(GEN, speciesName, opts);
   if (p.hp !== null && p.hp !== undefined && p.hpMode !== 'percent') mon.originalCurHP = Math.max(0, Math.min(mon.maxHP(), Number(p.hp)));
   else if (p.hpPercent !== null && p.hpPercent !== undefined) mon.originalCurHP = Math.max(1, Math.round(mon.maxHP() * Number(p.hpPercent) / 100));
@@ -380,6 +386,18 @@ function damage(req) {
       entry.ohkoChance = ohko;
       entry.twoHitChance = mx > 0 ? twoHitProbability(rolls, curHP) : 0;
       entry.koLabel = mx > 0 ? koLabel(entry.minPct, entry.maxPct, ohko, entry.twoHitChance, rolls, curHP) : null;
+      const shield = shieldFor(req.defender, mv, res.move);
+      if (shield) {
+        // Disguise / Ice Face take the whole hit: 0 damage now (Disguise also costs 1/8 max HP), forme breaks.
+        // The rolls above are what the NEXT hit does to the broken forme.
+        entry.blockedBy = shield.ability;
+        entry.blockedChipPct = shield.chipPct;
+        entry.nextHit = { minPct: entry.minPct, maxPct: entry.maxPct, koLabel: entry.koLabel };
+        entry.ohkoChance = { nonCrit: 0, withCrit: 0 };
+        entry.twoHitChance = 0;
+        entry.koLabel = `Blocked by ${shield.ability}`;
+        entry.note = `${shield.ability} takes this hit (0 damage${shield.chipPct ? `, then ${req.defender.set.species} loses 1/8 of its HP` : ''}) and breaks. After that this move does ${entry.minPct}-${entry.maxPct}%.`;
+      }
       if (entry.source === '@smogon/calc') {
         try { const ko = res.kochance(false); entry.calcKO = { chance: ko.chance ?? null, n: ko.n, text: ko.text }; } catch (e) { entry.calcKO = null; }
         try { entry.desc = legacyDesc(res, applied); } catch (e) { entry.desc = null; }
@@ -397,6 +415,7 @@ function damage(req) {
         entry.crit = mainCrit;
         entry.hits = hits;
       }
+      if (entry.blockedBy && detail) { entry.koText = entry.note; }
     } catch (e) {
       entry.error = `Couldn't calculate this move: ${noDot(e.message)}.`;
     }
@@ -408,6 +427,17 @@ function damage(req) {
     results: out,
     engine: { calc: '@smogon/calc gen 0 (Champions) + Reg M-D stat items (Choice Band/Specs, Assault Vest) applied by the coach',  crossCheck: 'Pokémon Showdown champions mod getDamage, all 16 rolls' },
   };
+}
+
+/** Disguise (any damaging move) / Ice Face (physical) still intact on the defender → what blocks the hit, else null. */
+function shieldFor(p, mv, resMove) {
+  const ab = toID((p.currentAbility ?? p.set.ability) || '');
+  const sp = toID(p.set.species);
+  if (p.forme && battleForme(p.forme)) return null; // already Busted / Noice
+  if (ab === 'disguise' && sp === 'mimikyu') return { ability: 'Disguise', chipPct: 12.5 };
+  const cat = (resMove && resMove.category) || mv.category;
+  if (ab === 'iceface' && sp === 'eiscue' && cat === 'Physical') return { ability: 'Ice Face', chipPct: 0 };
+  return null;
 }
 
 function typeEffect(type, defTypes) {

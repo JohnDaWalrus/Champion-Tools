@@ -5,7 +5,7 @@ import { api } from '../api';
 import { useCoach } from '../store';
 import { ErrorBox, Sprite } from '../components/ui';
 import { TeamImport } from '../components/TeamImport';
-import { LeadAdvisor } from '../components/LeadAdvisor';
+import { LeadAdvisor, LeadHeadline, useLeadAdvice, likelyOppBring } from '../components/LeadAdvisor';
 import { regulationForShared } from '../bridge';
 
 type OppMode = 'paste' | 'saved';
@@ -72,20 +72,32 @@ export function NewBattle({ onCreated }: { onCreated: (s: Session) => void }) {
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const plan = (fromOpt as any)?.plan as { lead?: string[] } | undefined;
+  // who you bring: never assumed. It is filled from the lead advice (until you tap yourself) or by your taps.
+  const [pickBy, setPickBy] = useState<'none' | 'advice' | 'you'>('none');
+  const advice = useLeadAdvice(reg, mine, opp, plan, step >= 1);
+  const topBring = advice.res?.top ? [...advice.res.top.lead, ...advice.res.top.back] : null;
+  useEffect(() => { if (topBring && pickBy !== 'you') { setMyPick(topBring); setPickBy('advice'); } }, [JSON.stringify(topBring)]); // eslint-disable-line
+  const pickMine = (p: number[]) => { setMyPick(p); setPickBy('you'); };
+  const useAdvice = (p: number[]) => { setMyPick(p); setPickBy('you'); };
+  const resetPick = () => { setMyPick([]); setPickBy('none'); };
 
-  useEffect(() => { setMyPick([]); setOppLead([]); setOppBack([]); }, [regId]);
+  useEffect(() => { resetPick(); setOppLead([]); setOppBack([]); }, [regId]); // eslint-disable-line
   if (!reg) return <p className="text-sm text-slate-400">Loading…</p>;
   const nActive = reg.gameType === 'doubles' ? 2 : 1;
-  const myDefault = (sets: PokemonSet[]) => Array.from({ length: Math.min(reg.bringSize, sets.length) }, (_, i) => i);
-  const can = (n: number) => n === 0 || (n === 1 && !!mine) || (n >= 2 && !!mine && !!opp) && (n < 3 || myPick.length >= nActive);
+  const bringN = mine ? Math.min(reg.bringSize, mine.length) : reg.bringSize;
+  const pickDone = myPick.length === bringN;
+  const can = (n: number) => n === 0 || (n === 1 && !!mine) || (n >= 2 && !!mine && !!opp) && (n < 3 || pickDone);
 
   const create = async () => {
     setBusy(true); setErr(null);
     try {
       const leads = oppLead.length === nActive ? oppLead : Array.from({ length: nActive }, (_, i) => i);
       const rest = (opp || []).map((_, i) => i).filter(i => !leads.includes(i));
-      const back = [...oppBack.filter(i => !leads.includes(i)), ...rest.filter(i => !oppBack.includes(i))].slice(0, Math.max(0, Math.min(reg.bringSize, opp!.length) - leads.length));
-      const myBring = myPick.length >= nActive ? myPick : myDefault(mine!);
+      // their back: what you told us, else the likeliest back for that lead from the lead advice's opponent model
+      const likely = oppBack.length ? [] : (likelyOppBring(advice.res, leads) || []).filter(i => !leads.includes(i));
+      const back = [...oppBack.filter(i => !leads.includes(i)), ...likely, ...rest.filter(i => !oppBack.includes(i) && !likely.includes(i))].slice(0, Math.max(0, Math.min(reg.bringSize, opp!.length) - leads.length));
+      if (!pickDone) throw new Error(`Pick the ${bringN} Pokémon you brought first (step 3).`);
+      const myBring = myPick;
       const s = await api.createBattle({
         name: name || `Battle ${new Date().toLocaleString()}`, regulationId: reg.id,
         myTeamId: mineTeamId ?? undefined, mySets: mineTeamId ? undefined : mine,
@@ -111,11 +123,11 @@ export function NewBattle({ onCreated }: { onCreated: (s: Session) => void }) {
           {fromOpt && !mineTeamId && <div className="rounded border border-neon-cyan/40 bg-neon-cyan/10 p-2 text-xs text-slate-200" role="status">Got “{fromOpt.name}” from the Optimizer.</div>}
           {savedMine.length > 0 && (
             <label className="block text-xs"><span className="label">Saved team</span>
-              <select className="input" value={mineTeamId ?? ''} onChange={e => { const t = savedMine.find(x => x.id === Number(e.target.value)); setMineTeamId(t ? t.id : null); setMine(t ? t.sets : null); setMyPick(t ? myDefault(t.sets) : []); }}>
+              <select className="input" value={mineTeamId ?? ''} onChange={e => { const t = savedMine.find(x => x.id === Number(e.target.value)); setMineTeamId(t ? t.id : null); setMine(t ? t.sets : null); resetPick(); }}>
                 <option value="">— paste instead —</option>{savedMine.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
               </select></label>
           )}
-          {!mineTeamId && <TeamImport key={`${reg.id}:${fromOpt ? fromOpt.sent : 0}`} regulationId={reg.id} label="My team" fillDefaults initialText={fromOpt?.showdown || ''} autoImport={!!fromOpt} onParsed={(r: ParseResponse) => { setMine(r.valid ? r.sets : null); setMyPick(r.valid ? myDefault(r.sets) : []); }} />}
+          {!mineTeamId && <TeamImport key={`${reg.id}:${fromOpt ? fromOpt.sent : 0}`} regulationId={reg.id} label="My team" fillDefaults initialText={fromOpt?.showdown || ''} autoImport={!!fromOpt} onParsed={(r: ParseResponse) => { setMine(r.valid ? r.sets : null); resetPick(); }} />}
           {mineTeamId && mine && <SpriteRow sets={mine} />}
           <button className="btn btn-primary w-full py-3" disabled={!mine} onClick={() => next(1)}>Next: their team →</button>
         </section>
@@ -135,6 +147,7 @@ export function NewBattle({ onCreated }: { onCreated: (s: Session) => void }) {
             </select>
             {opp && <SpriteRow sets={opp} />}
           </>)}
+          {opp && mine && <LeadHeadline advice={advice} mine={mine} chosen={myPick} onUse={(b) => { useAdvice(b); next(2); }} />}
           <button className="text-xs text-sky-300 underline" onClick={() => { setOppMode(oppMode === 'paste' ? 'saved' : 'paste'); setOpp(null); setOppTeamId(null); }}>{oppMode === 'paste' ? 'Use a saved team instead' : 'Paste instead'}</button>
           <div className="flex gap-2"><button className="btn" onClick={() => next(0)}>←</button>
             <button className="btn btn-primary flex-1 py-3" disabled={!opp} onClick={() => next(2)}>Next: who you bring →</button></div>
@@ -143,24 +156,27 @@ export function NewBattle({ onCreated }: { onCreated: (s: Session) => void }) {
 
       {step === 2 && mine && opp && (
         <section className="space-y-3" aria-label="Your pick">
-          <LeadSlot reg={reg} mine={mine} opp={opp} plan={plan} onUse={(bring) => setMyPick(bring)} />
+          <LeadHeadline advice={advice} mine={mine} chosen={myPick} onUse={useAdvice} />
           <div className="panel space-y-2">
-            <h2 className="font-display text-xl font-bold">Your pick</h2>
-            <p className="text-xs text-slate-400">Tap {reg.bringSize} to bring. The first {nActive} you tap lead.</p>
-            <PickGrid sets={mine} picked={myPick} max={reg.bringSize} leads={nActive} onChange={setMyPick} label="Bring" />
+            <h2 className="font-display text-xl font-bold">Who did you bring?</h2>
+            <p className="text-xs text-slate-400">Tap the {bringN} you actually brought (the first {nActive} lead). The coach only ever suggests these.</p>
+            <PickGrid sets={mine} picked={myPick} max={reg.bringSize} leads={nActive} onChange={pickMine} label="Bring" />
+            <BringSummary sets={mine} pick={myPick} n={bringN} nActive={nActive} by={pickBy} />
             <div className="flex gap-2"><button className="btn" onClick={() => next(1)}>←</button>
-              <button className="btn btn-primary flex-1 py-3" disabled={myPick.length < Math.min(reg.bringSize, mine.length)} onClick={() => next(3)}>Next: their lead →</button></div>
+              <button className="btn btn-primary flex-1 py-3" disabled={!pickDone} onClick={() => next(3)}>{pickDone ? 'Next: their lead →' : `Pick ${bringN - myPick.length} more`}</button></div>
           </div>
+          <LeadSlot reg={reg} mine={mine} opp={opp} plan={plan} onUse={useAdvice} advice={advice} />
         </section>
       )}
 
       {step === 3 && mine && opp && (
         <section className="panel space-y-3" aria-label="Their lead">
+          <BringSummary sets={mine} pick={myPick} n={bringN} nActive={nActive} by={pickBy} onEdit={() => next(2)} />
           <h2 className="font-display text-xl font-bold">Who did they lead with?</h2>
           <p className="text-xs text-slate-400">Tap the {nActive} they sent out. Not started yet? Just press Start — you can change it on the field.</p>
           <PickGrid sets={opp} picked={oppLead} max={nActive} leads={nActive} onChange={setOppLead} label="Their lead" />
           <details className="text-xs"><summary className="text-slate-300">Know who else they brought?</summary>
-            <p className="my-1 text-slate-400">Optional. If you skip this, the coach lets any of their Pokémon come in later.</p>
+            <p className="my-1 text-slate-400">Optional. If you skip this, the coach assumes their likeliest back {Math.max(0, reg.bringSize - nActive)} and lets you swap in any other of theirs until all {reg.bringSize} have shown up.</p>
             <PickGrid sets={opp} picked={oppBack.filter(i => !oppLead.includes(i))} max={Math.max(0, reg.bringSize - nActive)} leads={0} onChange={setOppBack} label="Their back" />
           </details>
           <details className="text-xs"><summary className="text-slate-300">Options</summary>
@@ -182,9 +198,23 @@ export function NewBattle({ onCreated }: { onCreated: (s: Session) => void }) {
   );
 }
 
-/** Lead advice placeholder until the team-preview recommender is wired in. */
-function LeadSlot(props: { reg: Regulation; mine: PokemonSet[]; opp: PokemonSet[]; plan?: { lead?: string[] }; onUse: (bring: number[]) => void }) {
+/** The other lead options, threats and the game-plan check (the top pick is the headline card). */
+function LeadSlot(props: { reg: Regulation; mine: PokemonSet[]; opp: PokemonSet[]; plan?: { lead?: string[] }; onUse: (bring: number[]) => void; advice: ReturnType<typeof useLeadAdvice> }) {
   return <LeadAdvisor {...props} />;
+}
+
+/** "You're bringing: A + B lead, C D back" — always visible once a pick exists. */
+function BringSummary({ sets, pick, n, nActive, by, onEdit }: { sets: PokemonSet[]; pick: number[]; n: number; nActive: number; by: 'none' | 'advice' | 'you'; onEdit?: () => void }) {
+  if (!pick.length) return <div className="rounded-lg border border-amber-400/60 bg-amber-400/10 p-2 text-xs text-amber-100" data-testid="bring-summary">Not picked yet: tap the {n} you brought.</div>;
+  const nm = (i: number) => sets[i]?.species;
+  return (
+    <div className={`rounded-lg border p-2 text-xs ${pick.length === n ? 'border-emerald-500/60 bg-emerald-500/10' : 'border-amber-400/60 bg-amber-400/10'}`} data-testid="bring-summary">
+      <b>You’re bringing:</b> {pick.slice(0, nActive).map(nm).join(' + ')} lead{pick.length > nActive ? `, ${pick.slice(nActive).map(nm).join(', ')} back` : ''}
+      {pick.length < n && <span className="text-amber-200"> · {n - pick.length} more to pick</span>}
+      {by === 'advice' && <span className="text-slate-400"> · from the lead advice, tap to change</span>}
+      {onEdit && <button className="ml-2 text-sky-300 underline" onClick={onEdit}>change</button>}
+    </div>
+  );
 }
 
 export function useBattleQueries(id: number | null) {

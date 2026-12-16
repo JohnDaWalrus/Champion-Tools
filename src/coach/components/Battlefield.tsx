@@ -3,6 +3,7 @@ import type { BattleState, MonState } from '../types';
 import type { Op } from '../lib/ops';
 import { MonCard, HpBar, StatusBadge, BoostChips } from './ui';
 import { BOOST_IDS, COND_LABEL, SIDE_FLAGS, SIDE_LAYERED, SIDE_TIMED, TERRAINS, WEATHERS, monHpPercent, displayName, toID } from '../lib/util';
+import { toggleFormesOf } from '../sim/formes.js';
 
 const FOE_SLOT = ['A', 'B'];
 
@@ -156,6 +157,9 @@ export function MonEditor({ state, side, index, mon, onOps, onClose }: { state: 
           <div className="flex flex-wrap gap-2 text-xs">
             <label className="flex items-center gap-1"><input type="checkbox" checked={mon.fainted} onChange={e => onOps([{ ...base, field: 'fainted', value: e.target.checked }])} />Fainted</label>
             <label className="flex items-center gap-1"><input type="checkbox" checked={mon.isMega} onChange={e => onOps([{ ...base, field: 'isMega', value: e.target.checked }])} />Mega Evolved</label>
+            {toggleFormesOf(mon.set.species).map((fm: any) => (
+              <label key={fm.name} className="flex items-center gap-1"><input type="checkbox" checked={mon.forme === fm.name} onChange={e => onOps([{ ...base, field: 'forme', value: e.target.checked ? fm.name : null }])} aria-label={`${mon.set.species}: ${fm.label}`} />{fm.label}</label>
+            ))}
           </div>
           <NumSel label="Turns on field" value={mon.activeTurns} max={10} onChange={x => onOps([{ ...base, field: 'activeTurns', value: x ?? 0 }])} />
           {slot >= 0 && (

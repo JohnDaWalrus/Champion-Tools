@@ -1,3 +1,4 @@
+import { battleForme, isFormeOf } from '../sim/formes.js';
 // TypeScript port of battle-coach/backend/app/state_ops.py:
 // canonical battle state helpers: creation, validated patches, event folding, reveal parsing.
 
@@ -155,6 +156,14 @@ export function applyOp(state: any, op: any): void {
     else if (f === 'illusion') {
       if (v !== null && (!isInt(v) || v < 0 || v >= state.sides[Number(op.side)].pokemon.length)) throw new StateError('illusion must be a team index or null');
       if (v === null) delete m.illusion; else m.illusion = v;
+    } else if (f === 'forme') {
+      // in-battle forme (Mimikyu-Busted, Palafin-Hero, Aegislash-Blade, …); null = back to the base forme
+      if (v === null || v === '' || v === false) delete m.forme;
+      else {
+        if (typeof v !== 'string' || !battleForme(v)) throw new StateError(`${v} is not an in-battle forme`);
+        if (!isFormeOf(v, m.set.species)) throw new StateError(`${m.set.species} can't be in ${v}`);
+        m.forme = battleForme(v)!.name;
+      }
     } else if (f === 'itemConsumed' || f === 'isMega') m[f] = truthy(v);
     else if (f === 'activeTurns' || f === 'toxicCounter') {
       if (!isInt(v) || v < 0) throw new StateError(`${f} must be a non-negative integer`);

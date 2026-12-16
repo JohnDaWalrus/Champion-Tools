@@ -1,0 +1,188 @@
+|t:|1797453785
+|gametype|doubles
+|player|p1|JohnB||
+|player|p2|Rival||
+|gen|9
+|tier|[Gen 9 Champions] VGC 2026 Reg M-D
+|rule|Species Clause: Limit one of each Pokemon
+|rule|Item Clause: Limit 1 of each item
+|clearpoke
+|poke|p1|Mimikyu, L50, F|
+|poke|p1|Aegislash, L50, F|
+|poke|p1|Palafin, L50, M|
+|poke|p1|Morpeko, L50, M|
+|poke|p1|Greninja, L50, M|
+|poke|p1|Castform, L50, F|
+|poke|p2|Garchomp, L50, M|
+|poke|p2|Incineroar, L50, M|
+|poke|p2|Rillaboom, L50, F|
+|poke|p2|Sneasler, L50, F|
+|poke|p2|Kingambit, L50, M|
+|poke|p2|Dragonite, L50, M|
+|teampreview|4
+|
+|t:|1797453785
+|teamsize|p1|4
+|teamsize|p2|4
+|start
+|switch|p1a: Mimikyu|Mimikyu, L50, F|100/100
+|switch|p1b: Aegislash|Aegislash, L50, F|100/100
+|switch|p2a: Garchomp|Garchomp, L50, M|100/100
+|switch|p2b: Incineroar|Incineroar, L50, M|100/100
+|-ability|p2b: Incineroar|Intimidate|boost
+|-unboost|p1a: Mimikyu|atk|1
+|-unboost|p1b: Aegislash|atk|1
+|turn|1
+|
+|t:|1797453785
+|move|p1a: Mimikyu|Protect|p1a: Mimikyu
+|-singleturn|p1a: Mimikyu|Protect
+|move|p1b: Aegislash|King's Shield|p1b: Aegislash
+|-singleturn|p1b: Aegislash|Protect
+|move|p2a: Garchomp|Rock Slide|p1b: Aegislash|[spread] 
+|-activate|p1a: Mimikyu|move: Protect
+|-activate|p1b: Aegislash|move: Protect
+|move|p2b: Incineroar|Flare Blitz|p1b: Aegislash
+|-activate|p1b: Aegislash|move: Protect
+|-unboost|p2b: Incineroar|atk|1
+|
+|upkeep
+|turn|2
+|
+|t:|1797453785
+|move|p1a: Mimikyu|Protect||[still]
+|-fail|p1a: Mimikyu
+|move|p2a: Garchomp|Rock Slide|p1b: Aegislash|[spread] p1a,p1b
+|-resisted|p1b: Aegislash|1
+|-activate|p1a: Mimikyu|ability: Disguise
+|-damage|p1a: Mimikyu|100/100
+|-damage|p1b: Aegislash|91/100
+|detailschange|p1a: Mimikyu|Mimikyu-Busted, L50, F
+|-damage|p1a: Mimikyu|87/100|[from] pokemon: Mimikyu-Busted
+|move|p2b: Incineroar|Knock Off|p1a: Mimikyu
+|-damage|p1a: Mimikyu|31/100
+|-enditem|p1a: Mimikyu|Life Orb|[from] move: Knock Off|[of] p2b: Incineroar
+|-formechange|p1b: Aegislash|Aegislash-Blade|
+|move|p1b: Aegislash|Shadow Ball|p2a: Garchomp
+|-damage|p2a: Garchomp|52/100
+|
+|-heal|p1b: Aegislash|97/100|[from] item: Leftovers
+|upkeep
+|turn|3
+|
+|t:|1797453785
+|move|p2a: Garchomp|Rock Slide|p1b: Aegislash|[spread] p1a,p1b
+|-resisted|p1b: Aegislash|1
+|-damage|p1a: Mimikyu|1/100
+|-damage|p1b: Aegislash|75/100
+|move|p2b: Incineroar|Knock Off|p1b: Aegislash
+|-supereffective|p1b: Aegislash|1
+|-damage|p1b: Aegislash|0 fnt
+|-enditem|p1b: Aegislash|Leftovers|[from] move: Knock Off|[of] p2b: Incineroar
+|faint|p1b: Aegislash
+|move|p1a: Mimikyu|Trick Room|p1a: Mimikyu
+|-fieldstart|move: Trick Room|[of] p1a: Mimikyu
+|
+|upkeep
+|
+|t:|1797453785
+|switch|p1b: Palafin|Palafin, L50, M|100/100
+|turn|4
+|
+|t:|1797453785
+|move|p2b: Incineroar|Parting Shot|p1a: Mimikyu
+|-unboost|p1a: Mimikyu|atk|1
+|-unboost|p1a: Mimikyu|spa|1
+|
+|t:|1797453785
+|switch|p2b: Sneasler|Sneasler, L50, F|100/100|[from] Parting Shot
+|move|p1a: Mimikyu|Play Rough|p2b: Sneasler
+|-damage|p2b: Sneasler|65/100
+|move|p1b: Palafin|Flip Turn|p2b: Sneasler
+|-damage|p2b: Sneasler|23/100
+|
+|t:|1797453785
+|detailschange|p1b: Palafin|Palafin-Hero, L50, M
+|switch|p1b: Morpeko|Morpeko, L50, M|100/100|[from] Flip Turn
+|move|p2a: Garchomp|Rock Slide|p1a: Mimikyu|[spread] p1b
+|-miss|p2a: Garchomp|p1a: Mimikyu
+|-damage|p1b: Morpeko|57/100
+|
+|-formechange|p1b: Morpeko|Morpeko-Hangry|
+|upkeep
+|turn|5
+|
+|t:|1797453785
+|move|p1b: Morpeko|Protect|p1b: Morpeko
+|-singleturn|p1b: Morpeko|Protect
+|move|p2b: Sneasler|Fake Out|p1b: Morpeko
+|-activate|p1b: Morpeko|move: Protect
+|move|p2a: Garchomp|Rock Slide|p1b: Morpeko|[spread] p1a
+|-activate|p1b: Morpeko|move: Protect
+|-damage|p1a: Mimikyu|0 fnt
+|faint|p1a: Mimikyu
+|
+|-formechange|p1b: Morpeko|Morpeko|
+|upkeep
+|
+|t:|1797453785
+|switch|p1a: Palafin|Palafin-Hero, L50, M|100/100
+|-activate|p1a: Palafin|ability: Zero to Hero
+|turn|6
+|
+|t:|1797453785
+|move|p1b: Morpeko|Parting Shot|p2a: Garchomp
+|-unboost|p2a: Garchomp|atk|1
+|-unboost|p2a: Garchomp|spa|1
+|move|p1a: Palafin|Flip Turn|p2a: Garchomp
+|-damage|p2a: Garchomp|10/100
+|-damage|p1a: Palafin|87/100|[from] ability: Rough Skin|[of] p2a: Garchomp
+|move|p2b: Sneasler|Dire Claw|p1a: Palafin
+|-damage|p1a: Palafin|48/100
+|-status|p1a: Palafin|slp
+|move|p2a: Garchomp|Rock Slide|p1a: Palafin|[spread] p1a,p1b
+|-damage|p1a: Palafin|35/100 slp
+|-damage|p1b: Morpeko|28/100
+|-enditem|p1b: Morpeko|Sitrus Berry|[eat]
+|-heal|p1b: Morpeko|53/100|[from] item: Sitrus Berry
+|
+|-formechange|p1b: Morpeko|Morpeko-Hangry|
+|upkeep
+|turn|7
+|
+|t:|1797453785
+|move|p1b: Morpeko|Protect|p1b: Morpeko
+|-singleturn|p1b: Morpeko|Protect
+|cant|p1a: Palafin|slp
+|move|p2b: Sneasler|Dire Claw|p1a: Palafin
+|-damage|p1a: Palafin|0 fnt
+|faint|p1a: Palafin
+|move|p2a: Garchomp|Rock Slide|p1b: Morpeko
+|-activate|p1b: Morpeko|move: Protect
+|
+|-fieldend|move: Trick Room
+|-formechange|p1b: Morpeko|Morpeko|
+|upkeep
+|turn|8
+|
+|t:|1797453785
+|move|p1b: Morpeko|Protect|p1b: Morpeko
+|-singleturn|p1b: Morpeko|Protect
+|move|p2a: Garchomp|Rock Slide|p1b: Morpeko
+|-activate|p1b: Morpeko|move: Protect
+|move|p2b: Sneasler|Close Combat|p1b: Morpeko
+|-activate|p1b: Morpeko|move: Protect
+|
+|-formechange|p1b: Morpeko|Morpeko-Hangry|
+|upkeep
+|turn|9
+|
+|t:|1797453785
+|move|p2b: Sneasler|Protect|p2b: Sneasler
+|-singleturn|p2b: Sneasler|Protect
+|move|p2a: Garchomp|Rock Slide|p1b: Morpeko
+|-crit|p1b: Morpeko
+|-damage|p1b: Morpeko|0 fnt
+|faint|p1b: Morpeko
+|
+|win|Rival

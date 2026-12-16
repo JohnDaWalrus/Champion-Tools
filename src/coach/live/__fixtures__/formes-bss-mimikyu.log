@@ -1,0 +1,128 @@
+|t:|1797453784
+|gametype|singles
+|player|p1|JohnB||
+|player|p2|Rival||
+|gen|9
+|tier|[Gen 9 Champions] BSS Reg M-D
+|rule|Species Clause: Limit one of each Pokemon
+|rule|Item Clause: Limit 1 of each item
+|clearpoke
+|poke|p1|Greninja, L50, M|
+|poke|p1|Castform, L50, F|
+|poke|p1|Mimikyu, L50, F|
+|poke|p1|Aegislash, L50, M|
+|poke|p1|Palafin, L50, M|
+|poke|p1|Morpeko, L50, F|
+|poke|p2|Garchomp, L50, F|
+|poke|p2|Incineroar, L50, F|
+|poke|p2|Rillaboom, L50, M|
+|poke|p2|Sneasler, L50, M|
+|poke|p2|Kingambit, L50, F|
+|poke|p2|Dragonite, L50, F|
+|teampreview|3
+|
+|t:|1797453784
+|teamsize|p1|3
+|teamsize|p2|3
+|start
+|switch|p1a: Greninja|Greninja, L50, M|100/100
+|switch|p2a: Garchomp|Garchomp, L50, F|100/100
+|turn|1
+|
+|t:|1797453784
+|move|p1a: Greninja|Water Shuriken|p2a: Garchomp
+|-damage|p2a: Garchomp|93/100
+|-damage|p2a: Garchomp|87/100
+|-damage|p2a: Garchomp|80/100
+|-hitcount|p2a: Garchomp|3
+|move|p2a: Garchomp|Stomping Tantrum|p1a: Greninja
+|-damage|p1a: Greninja|39/100
+|
+|upkeep
+|turn|2
+|
+|t:|1797453784
+|move|p2a: Garchomp|Stomping Tantrum|p1a: Greninja
+|-damage|p1a: Greninja|0 fnt
+|faint|p1a: Greninja
+|
+|upkeep
+|
+|t:|1797453784
+|switch|p1a: Castform|Castform, L50, F|100/100
+|turn|3
+|
+|t:|1797453784
+|move|p2a: Garchomp|Stomping Tantrum|p1a: Castform
+|-damage|p1a: Castform|34/100
+|move|p1a: Castform|Sunny Day|p1a: Castform
+|-weather|SunnyDay
+|-formechange|p1a: Castform|Castform-Sunny|[msg]|[from] ability: Forecast
+|
+|-weather|SunnyDay|[upkeep]
+|upkeep
+|turn|4
+|
+|t:|1797453784
+|move|p2a: Garchomp|Stomping Tantrum|p1a: Castform
+|-supereffective|p1a: Castform|1
+|-damage|p1a: Castform|0 fnt
+|faint|p1a: Castform
+|
+|-weather|SunnyDay|[upkeep]
+|upkeep
+|
+|t:|1797453784
+|switch|p1a: Mimikyu|Mimikyu, L50, F|100/100
+|turn|5
+|
+|t:|1797453784
+|move|p2a: Garchomp|Stomping Tantrum|p1a: Mimikyu
+|-activate|p1a: Mimikyu|ability: Disguise
+|-damage|p1a: Mimikyu|100/100
+|detailschange|p1a: Mimikyu|Mimikyu-Busted, L50, F
+|-damage|p1a: Mimikyu|87/100|[from] pokemon: Mimikyu-Busted
+|move|p1a: Mimikyu|Shadow Claw|p2a: Garchomp
+|-damage|p2a: Garchomp|40/100
+|-damage|p1a: Mimikyu|75/100|[from] ability: Rough Skin|[of] p2a: Garchomp
+|-damage|p1a: Mimikyu|65/100|[from] item: Life Orb
+|
+|-weather|SunnyDay|[upkeep]
+|upkeep
+|turn|6
+|
+|t:|1797453784
+|move|p1a: Mimikyu|Protect|p1a: Mimikyu
+|-singleturn|p1a: Mimikyu|Protect
+|move|p2a: Garchomp|Stomping Tantrum|p1a: Mimikyu
+|-activate|p1a: Mimikyu|move: Protect
+|
+|-weather|SunnyDay|[upkeep]
+|upkeep
+|turn|7
+|
+|t:|1797453784
+|move|p2a: Garchomp|Stomping Tantrum|p1a: Mimikyu
+|-damage|p1a: Mimikyu|6/100
+|move|p1a: Mimikyu|Trick Room|p1a: Mimikyu
+|-fieldstart|move: Trick Room|[of] p1a: Mimikyu
+|
+|-weather|none
+|upkeep
+|turn|8
+|
+|t:|1797453784
+|move|p1a: Mimikyu|Protect|p1a: Mimikyu
+|-singleturn|p1a: Mimikyu|Protect
+|move|p2a: Garchomp|Stomping Tantrum|p1a: Mimikyu
+|-activate|p1a: Mimikyu|move: Protect
+|
+|upkeep
+|turn|9
+|
+|t:|1797453784
+|move|p2a: Garchomp|Stomping Tantrum|p1a: Mimikyu
+|-damage|p1a: Mimikyu|0 fnt
+|faint|p1a: Mimikyu
+|
+|win|Rival

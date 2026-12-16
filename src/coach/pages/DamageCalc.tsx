@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import type { DamageEntry, MonState, PokemonSet } from '../types';
 import { api } from '../api';
+import { toggleFormesOf } from '../sim/formes.js';
 import { useCoach } from '../store';
 import { ErrorBox, Sprite, Spinner } from '../components/ui';
 import { effClass, effLabel, pct, TYPE_COLORS, WEATHERS, TERRAINS, displayName } from '../lib/util';
@@ -76,7 +77,7 @@ export function SideOpts({ label, side, onChange, mon, onMon }: { label: string;
   );
 }
 
-type MonOpts = { hpPercent: number; status: string; boosts: Record<string, number>; isMega?: boolean };
+type MonOpts = { hpPercent: number; status: string; boosts: Record<string, number>; isMega?: boolean; forme?: string | null };
 type Spread = 'common' | 'offense' | 'bulk' | 'custom';
 const NO_MON: MonOpts = { hpPercent: 100, status: '', boosts: {} };
 
@@ -99,6 +100,7 @@ export function MoveRows({ res, open, setOpen, testid, highlight }: { res: { res
                 {dmg && r.effectiveness !== undefined && r.effectiveness !== 1 && <span className={`text-[10px] ${effClass(r.effectiveness)}`}>{effLabel(r.effectiveness)}</span>}
                 <span className="ml-auto font-display text-sm font-bold">{r.error ? '' : dmg ? `${r.minPct}–${r.maxPct}%` : '—'}</span>
               </div>
+              {(r as any).blockedBy && <div className="mt-0.5 text-[11px] text-neon-amber" data-testid="blocked-note">{(r as any).note}</div>}
               {dmg ? (<>
                 <div className="relative mt-1 h-2 overflow-hidden rounded-full bg-ink-950 ring-1 ring-ink-700" aria-hidden>
                   <div className="absolute inset-y-0 left-0 bg-ink-600" style={{ width: `${Math.min(100, cur)}%` }} />
@@ -160,6 +162,12 @@ function MonPanel({ who, set, setSet, mon, setMon, regId, quick, spread, setSpre
           </select>
         ))}
         <label className="flex items-center gap-1"><input type="checkbox" checked={!!mon.isMega} onChange={e => setMon({ ...mon, isMega: e.target.checked })} />Mega</label>
+        {toggleFormesOf(set.species).length > 0 && (
+          <select className="input col-span-3 py-0 text-xs" style={{ minHeight: 30 }} value={mon.forme || ''} aria-label={`${who} forme`} onChange={e => setMon({ ...mon, forme: e.target.value || null })}>
+            <option value="">{set.species}{toggleFormesOf(set.species).some((f: any) => f.ability === 'Disguise') ? ' (Disguise intact)' : toggleFormesOf(set.species).some((f: any) => f.ability === 'Ice Face') ? ' (Ice Face intact)' : ' (base forme)'}</option>
+            {toggleFormesOf(set.species).map((f: any) => <option key={f.name} value={f.name}>{f.label}</option>)}
+          </select>
+        )}
       </div>
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
         {[['helpingHand', 'Helping Hand'], ['friendGuard', 'Friend Guard'], ['reflect', 'Reflect'], ['lightScreen', 'Light Screen'], ['auroraVeil', 'Aurora Veil']].map(([k, l]) => (
@@ -213,7 +221,7 @@ export function DamageCalc() {
   const atk = spreadSet(atkBase, aSpread), def = spreadSet(defBase, dSpread);
   const st = battle.data?.state;
   const doubles = (regInfo?.gameType ?? st?.gameType) === 'doubles';
-  const pickFrom = (m: MonState): { set: PokemonSet; mon: MonOpts } => ({ set: { ...m.set, sp: { ...m.set.sp } }, mon: { hpPercent: Math.max(1, Math.round(m.hpPercent ?? 100)), status: m.status, boosts: (m.boosts || {}) as any, isMega: m.isMega } });
+  const pickFrom = (m: MonState): { set: PokemonSet; mon: MonOpts } => ({ set: { ...m.set, sp: { ...m.set.sp } }, mon: { hpPercent: Math.max(1, Math.round(m.hpPercent ?? 100)), status: m.status, boosts: (m.boosts || {}) as any, isMega: m.isMega, forme: (m as any).forme || null } });
   const quick = (si: number) => st ? st.sides[si].pokemon.filter(m => !m.fainted).map(m => ({ label: `${si === 0 ? 'Your' : 'Their'} ${displayName(m)}`, ...pickFrom(m) })) : [];
 
   // opened from the battle screen: attacker / defender / move come in the link
@@ -250,6 +258,9 @@ export function DamageCalc() {
   // recalculate as things change (small debounce)
   const key = JSON.stringify([atk, def, aMon, dMon, aSide, dSide, field, spread, crit, reg]);
   useEffect(() => { if (!atk.species || !def.species) return; const t = setTimeout(calc, 350); return () => clearTimeout(t); }, [key]); // eslint-disable-line
+  // a forme only makes sense for its own species
+  useEffect(() => { if (aMon.forme && !toggleFormesOf(atk.species).some((f: any) => f.name === aMon.forme)) setAMon({ ...aMon, forme: null }); }, [atk.species]); // eslint-disable-line
+  useEffect(() => { if (dMon.forme && !toggleFormesOf(def.species).some((f: any) => f.name === dMon.forme)) setDMon({ ...dMon, forme: null }); }, [def.species]); // eslint-disable-line
   const swap = () => { setAtkBase(defBase); setDefBase(atkBase); setASpread(dSpread); setDSpread(aSpread); setAMon(dMon); setDMon(aMon); setASide(dSide); setDSide(aSide); setOppIdx(null); };
 
   return (

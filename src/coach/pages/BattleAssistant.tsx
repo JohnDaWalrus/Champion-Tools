@@ -98,6 +98,10 @@ export function BattleView({ id, onClose }: { id: number; onClose: () => void })
   if (battle.isLoading) return <Spinner label="Loading battle…" />;
   if (battle.error || !b || !st) return <div className="space-y-2"><ErrorBox error={battle.error || 'Battle not found'} /><button className="btn" onClick={onClose}>Back</button></div>;
   const myFainted = st.sides[0].active.some(i => i !== null && st.sides[0].pokemon[i].fainted);
+  // the game is over when every brought Pokémon of one side has fainted (also when HP was fixed to 0 by hand)
+  const out = (si: number) => st.sides[si].pokemon.length > 0 && st.sides[si].pokemon.every(m => m.fainted);
+  const ended = !!st.ended || out(0) || out(1);
+  const winner = st.ended ? st.winner : out(0) && out(1) ? 'tie' : out(1) ? 'p1' : out(0) ? 'p2' : null;
   const toWhat = () => setTimeout(() => document.getElementById('what-happened')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
   const openCalc = (slot: number, move: string, target: number | undefined) => {
     const ai = st.sides[0].active[slot];
@@ -111,7 +115,7 @@ export function BattleView({ id, onClose }: { id: number; onClose: () => void })
       <div className="flex items-center gap-2">
         <button className="btn px-3" onClick={onClose} aria-label="Back to battle list">←</button>
         <div className="min-w-0 flex-1"><h1 className="truncate font-display text-lg font-bold leading-tight">{b.name}</h1>
-          <div className="text-[11px] text-slate-400">Turn {st.turn}{st.ended ? ` · ${st.winner === 'p1' ? 'you won' : st.winner === 'p2' ? 'they won' : 'tie'}` : ''} · saved</div></div>
+          <div className="text-[11px] text-slate-400">Turn {st.turn}{ended ? ` · ${winner === 'p1' ? 'you won' : winner === 'p2' ? 'they won' : 'tie'}` : ''} · saved</div></div>
         <button className="btn" disabled={!b.canUndo} onClick={() => run(() => api.undo(id))} aria-keyshortcuts="Control+Z">Undo</button>
         <div className="relative">
           <button className="btn px-3" aria-label="Battle menu" aria-expanded={menu} onClick={() => setMenu(m => !m)}>⋯</button>
@@ -133,18 +137,19 @@ export function BattleView({ id, onClose }: { id: number; onClose: () => void })
       <div ref={resultRef} className="scroll-mt-16 space-y-2" aria-live="polite">
         <StartErrors a={a} />
         {a.running && <RunningCard a={a} onCancel={a.cancel} />}
-        {!a.running && a.result && <DoThisCard result={a.result} state={st} onDid={c => { setPicked(c.key); toWhat(); }} onCalc={openCalc}
+        {!ended && !a.running && a.result && <DoThisCard result={a.result} state={st} onDid={c => { setPicked(c.key); toWhat(); }} onCalc={openCalc}
           onDetails={() => { const d = document.getElementById('full-results') as HTMLDetailsElement | null; if (d) { d.open = true; d.scrollIntoView({ behavior: 'smooth' }); } }} />}
-        {!a.running && !a.result && !st.ended && (
+        {!a.running && !a.result && !ended && (
           <div className="rounded-2xl border border-dashed border-ink-600 p-3 text-sm text-slate-300">
             {myFainted ? 'One of yours fainted — pick who comes in below (or ask the coach in “What happened?”).' : <>Check the field below matches your game, then press <b>ANALYZE</b>. The answer shows up here.</>}
           </div>
         )}
-        {st.ended && <div className="rounded-2xl border border-ink-600 p-3 text-center font-display text-xl">{st.winner === 'p1' ? 'You won!' : st.winner === 'p2' ? 'They won.' : 'Tie.'}</div>}
+        {ended && <div className="rounded-2xl border border-ink-600 p-3 text-center font-display text-xl" data-testid="game-result">{winner === 'p1' ? 'You won!' : winner === 'p2' ? 'They won.' : 'Tie.'}
+          <div className="mt-1 font-sans text-xs text-slate-400">{winner === 'p1' ? 'Every Pokémon they brought has fainted.' : winner === 'p2' ? 'All the Pokémon you brought have fainted.' : 'Both sides are out of Pokémon.'} Nothing left to pick — undo if that’s wrong.</div></div>}
       </div>
 
       <QuickField state={st} onOps={onOps} />
-      {!st.ended && <WhatHappened key={`${b.cursor}-${st.turn}`} battleId={id} state={st} inspect={inspect.data} suggestedKey={picked} regulationId={b.regulationId} onSaved={() => { setPicked(null); refresh(); }} />}
+      {!ended && <WhatHappened key={`${b.cursor}-${st.turn}`} battleId={id} state={st} inspect={inspect.data} suggestedKey={picked} regulationId={b.regulationId} onSaved={() => { setPicked(null); refresh(); }} />}
 
       <div className="space-y-2" aria-label="More details">
         <More title="Their likely sets">
@@ -173,7 +178,7 @@ export function BattleView({ id, onClose }: { id: number; onClose: () => void })
           {!b.turns.length && <p className="text-xs text-slate-400">No turns recorded yet.</p>}
         </More>
       </div>
-      {!st.ended && <AnalyzeBar a={a} label={myFainted ? 'ANALYZE (after sending in)' : 'ANALYZE'} />}
+      {!ended && <AnalyzeBar a={a} label={myFainted ? 'ANALYZE (after sending in)' : 'ANALYZE'} />}
     </div>
   );
 }

@@ -14,6 +14,8 @@ export interface MonState {
   hp: number | null; maxHp?: number; hpPercent: number; status: string;
   boosts: Partial<Record<string, number>>; volatiles: Record<string, any>;
   pp: Record<string, number> | null; fainted: boolean; activeTurns: number; isMega: boolean;
+  /** In-battle forme (e.g. "Mimikyu-Busted" = Disguise broken, "Palafin-Hero"); absent = base forme. */
+  forme?: string | null;
   currentItem?: string; itemConsumed?: boolean; toxicCounter?: number; hpMode?: string;
 }
 

@@ -1,4 +1,5 @@
 import type { BattleState, MonState } from '../types';
+import { battleForme } from '../sim/formes.js';
 
 export function toID(s: string | null | undefined): string {
   return (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -100,7 +101,9 @@ export function monHpPercent(m: MonState): number {
 }
 
 export function displayName(m: MonState): string {
-  return m.set.name && m.set.name !== m.set.species ? `${m.set.name} (${m.set.species})` : m.set.species;
+  const base = m.set.name && m.set.name !== m.set.species ? `${m.set.name} (${m.set.species})` : m.set.species;
+  const f = m.forme ? battleForme(m.forme) : null;
+  return f ? `${base} · ${f.label}` : base;
 }
 
 export function cloneState(s: BattleState): BattleState {

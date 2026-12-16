@@ -219,7 +219,9 @@ describe('toCoachState -> simulator (scenarioInspect at every turn)', () => {
       lastPhase = b.phase;
       if (!trigger) continue;
       const r = await b.toCoachState(mySets, [], reg, { guessSet: guessSet(regId), speciesInfo: withInfo ? speciesInfo : undefined });
-      expect(r.state.sides[0].pokemon.length).toBe(reg.bringSize);
+      // his unseen brings are unknown to a spectator (no myBring given): only the ones seen so far, plus the count of unknown
+      expect(r.state.sides[0].pokemon.length + (r.myBringUnknown || 0)).toBe(reg.bringSize);
+      expect(r.state.sides[0].pokemon.length).toBeLessThanOrEqual(reg.bringSize);
       expect(r.state.sides[1].pokemon.length).toBe(reg.bringSize);
       expect(r.state.turn).toBe(Math.max(1, b.turn));
       let insp: any;
@@ -303,7 +305,7 @@ describe('toCoachState -> simulator (scenarioInspect at every turn)', () => {
     b.feed(read(join(BACKEND_FX, 'replay_vgc_regmd_plain.log')).split('\n').slice(0, 40));
     const r = await b.toCoachState([], [], getRegulation(REG));
     expect(r.warnings.join(' ')).toMatch(/no set available/);
-    expect(r.state.sides[0].pokemon.length).toBe(4);
+    expect(r.state.sides[0].pokemon.length + (r.myBringUnknown || 0)).toBe(4);
   });
 });
 

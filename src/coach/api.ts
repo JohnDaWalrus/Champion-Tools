@@ -1,3 +1,4 @@
+import { formeBase } from './sim/formes.js';
 // The coach's "virtual backend": same function signatures as the desktop frontend's api.ts, but instead of
 // fetch('/api/...') each call runs the ported FastAPI logic (backend/*.ts) in the page, persisting to IndexedDB,
 // and talks to the ported simulator (sim/*.js) running in Web Workers.
@@ -65,7 +66,7 @@ export async function fillFromSpecies(names: string[], reg: any): Promise<{ sets
   const speciesList = await sim().get('/dex/species', { reg: reg.id });
   const megas: any[] = [];
   for (const x of speciesList) for (const m of x.megaFormes || []) megas.push({ name: m.name, base: x.name, stone: m.requiredItem || null });
-  const rr = resolveSpeciesNames(names, speciesList.map((x: any) => ({ name: x.name, base: x.baseSpecies })), megas);
+  const rr = resolveSpeciesNames(names.map((n) => formeBase(String(n).trim()) as string), speciesList.map((x: any) => ({ name: x.name, base: x.baseSpecies })), megas);
   if (rr.errors.length) return { sets: [], guesses: [], notes: rr.notes, errors: rr.errors };
   const info: Record<string, any> = {}; for (const x of speciesList) info[x.name] = x;
   const stones = new Set<string>(megas.map((m) => toID(m.stone || '')).filter(Boolean));

@@ -12,6 +12,7 @@
  * injected are listed in UNSUPPORTED_STATE and surfaced to the UI.
  */
 import { Battle, Teams, toID, getRegulation, dexFor } from './ps.js';
+import { battleForme, isFormeOf } from './formes.js';
 
 const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const BOOSTS = ['atk', 'def', 'spa', 'spd', 'spe', 'accuracy', 'evasion'];
@@ -46,6 +47,7 @@ const SUPPORTED_EXTRA_STATE = [
   'Recharge turn after Hyper Beam / Giga Impact',
   'Transform / Imposter copies (target, copied moves at 5 PP, then the entered boosts)',
   'Illusion disguise (who Zoroark is disguised as, or broken)',
+  'In-battle formes: Mimikyu Disguise broken, Palafin Hero Form, Aegislash Blade Forme, Morpeko Hangry Mode, Eiscue Noice, Greninja-Ash, Zygarde Complete',
 ];
 
 function err(msg, status = 400) { const e = new Error(msg); e.status = status; return e; }
@@ -173,6 +175,20 @@ function injectState(battle, state, order, reg, effSets) {
       }
     }
     if (megaDone) for (const pk of bside.pokemon) pk.canMegaEvo = null;
+    // 2b) in-battle formes (Mimikyu-Busted, Palafin-Hero, Aegislash-Blade, …). 'persist' formes apply to benched
+    // Pokémon too; 'active' ones only to Pokémon on the field; 'auto' ones are recomputed by Showdown itself.
+    for (const [pos, origIdx] of order[sid].entries()) {
+      const ps = side.pokemon[origIdx];
+      const pk = bside.pokemon[pos];
+      if (!ps.forme || ps.fainted || ps.isMega) continue;
+      const f = battleForme(ps.forme);
+      if (!f || f.kind === 'auto' || (f.kind === 'active' && !pk.isActive)) continue;
+      if (!isFormeOf(f.name, pk.baseSpecies.name)) throw err(`${ps.set.species} can't be in ${f.name}`);
+      const hpFrac = pk.maxhp ? pk.hp / pk.maxhp : 1;
+      pk.formeChange(f.name, null, f.kind === 'persist');
+      if (f.kind === 'persist' && pk.maxhp) pk.hp = Math.max(1, Math.min(pk.maxhp, Math.round(hpFrac * pk.maxhp)));
+      if (f.name === 'Palafin-Hero') pk.heroMessageDisplayed = true;
+    }
     // 3) side conditions
     const cond = side.conditions || {};
     for (const key of Object.keys(bside.sideConditions)) bside.removeSideCondition(key);
@@ -527,6 +543,8 @@ function extractState(battle, baseState, order) {
       ps.itemConsumed = !pk.item && !!ps.set.item;
       ps.pp = Object.fromEntries(pk.moveSlots.map(m => [m.id, m.pp]));
       ps.isMega = !!pk.species.isMega;
+      { const f = !pk.fainted && pk.species.battleOnly && !pk.species.isMega ? battleForme(pk.species.name) : null;
+        if (f) ps.forme = f.name; else delete ps.forme; }
       ps.activeTurns = pk.isActive ? pk.activeTurns : 0;
       const v = {};
       if (pk.volatiles.substitute) v.substitute = pk.volatiles.substitute.hp;

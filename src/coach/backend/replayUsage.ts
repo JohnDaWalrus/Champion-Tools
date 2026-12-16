@@ -1,4 +1,5 @@
 // TypeScript port of battle-coach/backend/app/replay_usage.py:
+import { formeBase } from '../sim/formes.js';
 // usage statistics built from public Pokémon Showdown replays (open team sheets). replay.pokemonshowdown.com
 // sends CORS headers, so this runs in the browser. Output has the same compact shape as usage.compact_chaos.
 
@@ -76,7 +77,9 @@ export function parsePacked(packed: string): any[] {
 }
 
 /** Team-preview name for usage keys: strip hidden formes ('Urshifu-*') and Mega formes. */
-export function baseSpecies(species: string): string { return species.replace(/-\*/g, '').replace(/-Mega(-[XYZ])?$/, ''); }
+/** Species a set/usage entry is keyed by: "-*" wildcards and Mega suffixes removed, in-battle formes (Mimikyu-Busted,
+ *  Palafin-Hero, Aegislash-Blade, …) mapped back to the base species. */
+export function baseSpecies(species: string): string { return formeBase(species.replace(/-\*/g, '').replace(/-Mega(-[XYZ])?$/, '')); }
 
 /** One replay log -> {p1, p2} with player name, registered team, team sheet (or null), brought species, reveals. */
 export function parseReplayForUsage(logText: string): any | null {

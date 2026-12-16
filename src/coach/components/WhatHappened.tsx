@@ -11,10 +11,11 @@ import { ErrorBox, Sprite, Spinner } from './ui';
 import { RevealBox } from './RecordTurn';
 import { plainSlots } from './SimpleAnalysis';
 import { monHpPercent, pct, hpColor, toID } from '../lib/util';
+import { toggleFormesOf } from '../sim/formes.js';
 
 type Pick = { kind: 'mon'; index: number } | { kind: 'roster'; teamIndex: number } | { kind: 'new'; species: string } | { kind: 'unknown' };
 interface Roster { opponent: { teamIndex: number; set: PokemonSet; known?: any }[]; mine: { teamIndex: number; set: PokemonSet }[]; opponentBringUnknown: boolean }
-interface Fix { hpPct: number; status: string }
+interface Fix { hpPct: number; status: string; forme: string | null }
 
 const STATUSES: [string, string][] = [['', 'OK'], ['brn', 'BRN'], ['par', 'PAR'], ['psn', 'PSN'], ['tox', 'TOX'], ['slp', 'SLP'], ['frz', 'FRZ']];
 const clone = <T,>(x: T): T => JSON.parse(JSON.stringify(x));
@@ -92,7 +93,7 @@ export function WhatHappened({ battleId, state, inspect, suggestedKey, regulatio
       (r as any).want = pl.want;
       setPreview(r);
       const f: Record<string, Fix> = {};
-      r.state.sides.forEach((sd: any, si: number) => sd.pokemon.forEach((m: MonState, mi: number) => { f[`${si}:${mi}`] = { hpPct: monHpPercent(m), status: m.status || '' }; }));
+      r.state.sides.forEach((sd: any, si: number) => sd.pokemon.forEach((m: MonState, mi: number) => { f[`${si}:${mi}`] = { hpPct: monHpPercent(m), status: m.status || '', forme: (m as any).forme || null }; }));
       setFix(f);
     } catch (e) { setErr(e); } finally { setBusy(false); }
   };
@@ -119,6 +120,7 @@ export function WhatHappened({ battleId, state, inspect, suggestedKey, regulatio
         else ops.push({ target: 'mon', side: si, mon: mi, field: 'hpPercent', value: Math.max(0, Math.min(100, f.hpPct)) });
       }
       if (f.status !== (m.status || '')) ops.push({ target: 'mon', side: si, mon: mi, field: 'status', value: f.status });
+      if ((f.forme || null) !== ((m as any).forme || null) && !(m.fainted || f.hpPct === 0)) ops.push({ target: 'mon', side: si, mon: mi, field: 'forme', value: f.forme || null });
     }));
     if (finalState) [0, 1].forEach(si => { if (JSON.stringify(finalState.sides[si].active) !== JSON.stringify(after.sides[si].active)) ops.push({ target: 'side', side: si, field: 'active', value: finalState.sides[si].active }); });
     return ops;
@@ -168,7 +170,18 @@ export function WhatHappened({ battleId, state, inspect, suggestedKey, regulatio
   const st0 = state;
   const fainted = preview ? preview.state.sides.flatMap((sd: any, si: number) => sd.pokemon.map((m: MonState, mi: number) => ({ si, mi, m })).filter((x: any) => x.m.fainted && !st0.sides[x.si].pokemon[x.mi].fainted)) : [];
   // "your" slots whose Pokémon fainted this turn and that you still have someone to send in for
-  const myFaintSlots = preview ? st0.sides[0].active.map((i, slot) => ({ i, slot })).filter(x => x.i !== null && preview.state.sides[0].pokemon[x.i!].fainted) : [];
+  const formeNotes: string[] = preview ? preview.state.sides.flatMap((sd: any, si: number) => sd.pokemon.map((m: any, mi: number) => {
+    const was = (st0.sides[si].pokemon[mi] as any)?.forme || null; const now = m.forme || null;
+    if (was === now || m.fainted) return null;
+    const fm = toggleFormesOf(m.set.species).find((x: any) => x.name === (now || was));
+    if (!fm) return null;
+    return `${si === 0 ? 'Your' : 'Their'} ${m.set.species}: ${now ? fm.label : `back from ${fm.label}`}`;
+  }).filter(Boolean)) : [];
+  const sideOut = (si: number) => !!preview && preview.state.sides[si].pokemon.every((m: MonState, mi: number) => m.fainted || fix[`${si}:${mi}`]?.hpPct === 0);
+  const gameOver = preview ? (preview.ended || sideOut(0) || sideOut(1)) : false;
+  // their outsiders can only come in while one of their assumed four is still unseen
+  const canSwapIn = preview ? unseenBench(preview.state) !== null : false;
+  const myFaintSlots = preview && !gameOver ? st0.sides[0].active.map((i, slot) => ({ i, slot })).filter(x => x.i !== null && preview.state.sides[0].pokemon[x.i!].fainted) : [];
 
   return (
     <section className="panel space-y-3" aria-label="What happened" id="what-happened">
@@ -191,19 +204,21 @@ export function WhatHappened({ battleId, state, inspect, suggestedKey, regulatio
       {preview && finalState && (
         <div className="space-y-3">
           {fainted.length > 0 && <div className="rounded-lg border border-rose-500/50 bg-rose-500/10 p-2 text-sm" data-testid="fainted-note">{fainted.map((x: any) => `${x.si === 0 ? 'Your' : 'Their'} ${x.m.set.species} fainted`).join(' · ')}</div>}
-          <div className="space-y-2" aria-label="Who is out now">
+          {formeNotes.length > 0 && <div className="rounded-lg border border-amber-400/50 bg-amber-400/10 p-2 text-sm" data-testid="forme-note">{formeNotes.join(' · ')} <span className="text-[11px] text-slate-400">(change it under “Fix HP and status” if that’s not what happened)</span></div>}
+          {gameOver && <div className="rounded-lg border border-neon-cyan/60 p-2 text-center font-display text-lg" data-testid="turn-game-over">{sideOut(0) && sideOut(1) ? 'Tie — both sides are out.' : sideOut(1) ? 'You won! Everything they brought has fainted.' : sideOut(0) ? 'They won — everything you brought has fainted.' : preview.winner === 'p1' ? 'You won!' : 'They won.'} Save to finish the battle.</div>}
+          {!gameOver && <div className="space-y-2" aria-label="Who is out now">
             <div className="label">Who's out now? Tap to change</div>
             {[1, 0].map(si => (
               <div key={si} className="space-y-1.5">
                 {finalState.sides[si].active.map((cur, slot) => (
                   <SlotPicker key={slot} side={si as 0 | 1} slot={slot} before={st0} after={preview.state} current={cur} pick={picks[`${si}:${slot}`]}
-                    roster={si === 1 ? roster?.opponent ?? [] : []} newName={newName[`${si}:${slot}`] || ''}
+                    roster={si === 1 && canSwapIn ? roster?.opponent ?? [] : []} allowNew={si === 1 && canSwapIn} newName={newName[`${si}:${slot}`] || ''}
                     setNewName={v => setNewName({ ...newName, [`${si}:${slot}`]: v })}
                     onPick={p => setPicks({ ...picks, [`${si}:${slot}`]: p })} />
                 ))}
               </div>
             ))}
-          </div>
+          </div>}
           {myFaintSlots.length > 0 && finalState.sides[0].pokemon.some((m, k) => !m.fainted && !finalState.sides[0].active.includes(k)) && (
             <div className="rounded-lg border border-neon-cyan/40 p-2 text-sm" data-testid="send-in">
               <div className="flex flex-wrap items-center gap-2"><b>Who should you send in?</b>
@@ -231,13 +246,22 @@ export function WhatHappened({ battleId, state, inspect, suggestedKey, regulatio
             <div className="mt-1 grid gap-1.5 sm:grid-cols-2">
               {preview.state.sides.flatMap((sd: any, si: number) => sd.pokemon.map((m: MonState, mi: number) => ({ si, mi, m }))).filter((x: any) =>
                 finalState.sides[x.si].active.includes(x.mi) || st0.sides[x.si].active.includes(x.mi) || monHpPercent(st0.sides[x.si].pokemon[x.mi]) !== monHpPercent(x.m)).map((x: any) => {
-                const key = `${x.si}:${x.mi}`; const f = fix[key] || { hpPct: monHpPercent(x.m), status: x.m.status || '' };
+                const key = `${x.si}:${x.mi}`; const f = fix[key] || { hpPct: monHpPercent(x.m), status: x.m.status || '', forme: x.m.forme || null };
                 return (
                   <div key={key} className="rounded border border-ink-600 p-1.5">
                     <div className="flex items-center gap-1"><Sprite species={x.m.set.species} size={28} /><b>{x.si === 0 ? 'Your' : 'Their'} {x.m.set.species}</b>
                       <select className="input ml-auto w-auto py-0 text-xs" style={{ minHeight: 30 }} value={f.status} aria-label={`${x.m.set.species} status after the turn`} onChange={e => setFix({ ...fix, [key]: { ...f, status: e.target.value } })}>
                         {STATUSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                       </select></div>
+                    {toggleFormesOf(x.m.set.species).length > 0 && (
+                      <div className="my-1 flex flex-wrap gap-1">
+                        {toggleFormesOf(x.m.set.species).map((fm: any) => {
+                          const on = f.forme === fm.name;
+                          return <button key={fm.name} className={`rounded-lg border px-2 py-0.5 text-[11px] ${on ? 'border-neon-amber bg-amber-500/20 text-neon-amber' : 'border-ink-600 text-slate-300'}`} aria-pressed={on}
+                            aria-label={`${x.si === 0 ? 'Your' : 'Their'} ${x.m.set.species}: ${fm.label}`} onClick={() => setFix({ ...fix, [key]: { ...f, forme: on ? null : fm.name } })}>{on ? '✓ ' : ''}{fm.label}</button>;
+                        })}
+                      </div>
+                    )}
                     <div className="flex items-center gap-2">
                       <input type="range" min={0} max={100} value={Math.round(f.hpPct)} aria-label={`${x.m.set.species} HP after the turn`} className="min-w-0 flex-1 accent-cyan-400" onChange={e => setFix({ ...fix, [key]: { ...f, hpPct: Number(e.target.value) } })} />
                       <span className={`w-11 rounded px-1 text-center font-bold text-ink-950 ${hpColor(f.hpPct)}`}>{Math.round(f.hpPct)}%</span>
@@ -265,8 +289,8 @@ export function WhatHappened({ battleId, state, inspect, suggestedKey, regulatio
   );
 }
 
-function SlotPicker({ side, slot, before, after, current, pick, roster, onPick, newName, setNewName }: {
-  side: 0 | 1; slot: number; before: BattleState; after: BattleState; current: number | null; pick?: Pick;
+function SlotPicker({ side, slot, before, after, current, pick, roster, onPick, newName, setNewName, allowNew }: {
+  side: 0 | 1; slot: number; before: BattleState; after: BattleState; current: number | null; pick?: Pick; allowNew?: boolean;
   roster: { teamIndex: number; set: PokemonSet }[]; onPick: (p: Pick) => void; newName: string; setNewName: (v: string) => void;
 }) {
   const sd = after.sides[side];
@@ -296,7 +320,7 @@ function SlotPicker({ side, slot, before, after, current, pick, roster, onPick, 
             <Sprite species={r.set.species} size={28} />{r.set.species}
           </button>
         ))}
-        {side === 1 && (
+        {side === 1 && allowNew && (
           <span className="flex items-center gap-1">
             <input className="input w-28 py-0 text-xs" style={{ minHeight: 30 }} placeholder="other Pokémon" value={newName} onChange={e => setNewName(e.target.value)} aria-label={`Their slot ${'AB'[slot]}: another Pokémon`} />
             <button className="btn py-0 text-xs" style={{ minHeight: 30 }} disabled={!newName.trim()} onClick={() => onPick({ kind: 'new', species: newName.trim() })}>Add</button>

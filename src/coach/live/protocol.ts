@@ -7,6 +7,7 @@ import { WEATHER_MAP, TERRAIN_MAP, SIDE_COND, TIMED_SIDE } from '../backend/repl
 import { baseSpecies, estimatedSpread } from '../backend/replayUsage';
 import { championsStat } from '../backend/belief';
 import type { BattleState, PokemonSet, Regulation } from '../types';
+import { battleForme } from '../sim/formes.js';
 
 export type Side = 'p1' | 'p2';
 export type LivePhase = 'preview' | 'turn' | 'forceSwitch' | 'ended';
@@ -25,6 +26,8 @@ export interface LiveMon {
   /** Revealed held item (original), and whether it is gone (consumed / knocked off / flung). */
   item: string | null; itemGone: boolean; currentItem: string | null;
   ability: string | null; moves: string[]; lastMove: string | null; activeTurns: number;
+  /** Current in-battle forme ("Mimikyu-Busted", "Palafin-Hero", "Aegislash-Blade"), null = base forme. */
+  forme: string | null;
 }
 
 interface Timed { left: number; setter: [Side, number] | null; extendItem: string | null; ext: number; startedAfterUpkeep: boolean }
@@ -34,8 +37,11 @@ export interface CoachStateOptions {
   guessSet?: (species: string) => Promise<PokemonSet | null> | PokemonSet | null;
   /** Species info by name (api.species(reg)) — lets HP percentages become absolute HP using the set's Stat Points. */
   speciesInfo?: Record<string, { baseStats: Record<string, number> }>;
-  /** What the user actually brought (species), if the UI knows; otherwise unseen picks come from team preview order. */
+  /** What the user actually brought (species, from the "Which 4 did you bring?" prompt). Without it only the user's
+   *  Pokémon seen on the field are in the state: the coach never guesses which ones stayed home. */
   myBring?: string[];
+  /** The opponent's team-preview species, likeliest to be brought first (from the lead advice); pads their unseen picks. */
+  oppLikely?: string[];
   /** Force which player is the user when the username doesn't match (e.g. spectating someone else). */
   mySide?: Side;
 }
@@ -51,6 +57,8 @@ export interface CoachStateResult {
   phase: LivePhase;
   /** Coach side indexes that must pick a replacement for a fainted active Pokémon (phase 'forceSwitch'). */
   forceSwitch: (0 | 1)[];
+  /** How many of the user's brought Pokémon the coach doesn't know (not seen and not in opts.myBring). */
+  myBringUnknown: number;
 }
 
 const IDENT = /^(p[12])([abc]?): ?(.*)$/;
@@ -106,7 +114,14 @@ function parseHp(tok: string): { pct: number | null; status: string | null; fain
 
 function newMon(species: string, previewIndex: number | null): LiveMon {
   return { species, setSpecies: setSpeciesOf(species), nickname: null, previewIndex, level: null, gender: '', seen: false, hpPercent: 100, status: '', fainted: false,
-    boosts: {}, volatiles: {}, isMega: false, megaStone: null, item: null, itemGone: false, currentItem: null, ability: null, moves: [], lastMove: null, activeTurns: 0 };
+    boosts: {}, volatiles: {}, isMega: false, megaStone: null, item: null, itemGone: false, currentItem: null, ability: null, moves: [], lastMove: null, activeTurns: 0, forme: null };
+}
+
+/** Track the in-battle forme shown in details (Megas are handled separately via isMega). */
+function noteForme(m: LiveMon, species: string) {
+  if (/-Mega(-[XYZ])?$/.test(species)) return;
+  const f = battleForme(species);
+  m.forme = f ? f.name : null;
 }
 
 /**
@@ -259,6 +274,7 @@ export class LiveBattle {
     if (d.species) {
       m.species = d.species;
       if (/-Mega(-[XYZ])?$/.test(d.species)) m.isMega = true; else m.setSpecies = setSpeciesOf(d.species);
+      noteForme(m, d.species);
     }
     if (d.level !== null) m.level = d.level;
     if (d.gender) m.gender = d.gender;
@@ -364,7 +380,7 @@ export class LiveBattle {
         const w = this.who(p[2], p[3]);
         if (!w) break;
         const prev = this.active[s][slot];
-        if (prev !== null && prev !== undefined && prev !== w[1]) { const o = this.mons[s][prev]; o.boosts = {}; o.volatiles = {}; o.lastMove = null; o.activeTurns = 0; }
+        if (prev !== null && prev !== undefined && prev !== w[1]) { const o = this.mons[s][prev]; o.boosts = {}; o.volatiles = {}; o.lastMove = null; o.activeTurns = 0; if (o.forme && battleForme(o.forme)?.kind !== 'persist') o.forme = null; }
         // the same Pokémon can't be in two slots
         this.active[s] = this.active[s].map((i, k) => (k !== slot && i === w[1] ? null : i));
         this.markSeen(w, p[3]);
@@ -381,6 +397,10 @@ export class LiveBattle {
         const m = this.mon(w); const d = parseDetails(p[3]);
         if (/-Mega(-[XYZ])?$/.test(d.species)) m.isMega = true;
         if (cmd === 'detailschange') { m.species = d.species; if (!m.isMega) m.setSpecies = setSpeciesOf(d.species); }
+        noteForme(m, d.species);
+        // a forme change that comes from the ability reveals the ability (Disguise, Stance Change, Zero to Hero, …)
+        const f = battleForme(d.species);
+        if (f && !m.ability && f.ability && !/\(/.test(f.ability)) m.ability = f.ability;
         break;
       }
       case '-mega': {
@@ -525,7 +545,16 @@ export class LiveBattle {
         break;
       }
       case '-activate': {
-        // a Substitute that breaks is reported as -end; nothing else needed for the state model
+        // "|-activate|p1a: Mimikyu|ability: Disguise" — the disguise takes the hit and breaks (the |detailschange| to
+        // Mimikyu-Busted follows); other ability activations just reveal the ability.
+        const w = this.who(p[2]);
+        const ab = /^ability: (.+)$/.exec(String(p[3] || '').trim());
+        if (w && ab) {
+          const m = this.mon(w);
+          if (!m.ability) m.ability = ab[1].trim();
+          if (toId(ab[1]) === 'disguise') m.forme = 'Mimikyu-Busted';
+          if (toId(ab[1]) === 'iceface' && !/\[from\]/.test(rest)) m.forme = 'Eiscue-Noice';
+        }
         break;
       }
       default: break;
@@ -584,12 +613,25 @@ export class LiveBattle {
     const bringN = Math.min(regulation.bringSize ?? (doubles ? 4 : 3), 6);
     const unseen: CoachStateResult['unseen'] = []; const guessed: CoachStateResult['guessed'] = [];
 
-    const pick = (s: Side, preferred: string[] | undefined): { idx: number[]; unseenFlags: boolean[] } => {
+    const pick = (s: Side, preferred: string[] | undefined, mine = false): { idx: number[]; unseenFlags: boolean[] } => {
       const seen = [...this.order[s]];
       const act = this.active[s].filter((i) => i !== null) as number[];
       let chosen = [...act, ...seen.filter((i) => !act.includes(i))];
       if (chosen.length > bringN) { warnings.push(`${s}: more than ${bringN} different Pokémon appeared; keeping ${bringN}.`); chosen = chosen.slice(0, bringN); }
       const flags = chosen.map(() => false);
+      if (mine) {
+        // the user's side: seen Pokémon + the ones he told us he brought; never padded from preview order
+        if (preferred?.length) {
+          const wrong = chosen.filter((i) => !preferred.some((x) => sameSpecies(x, this.mons[s][i].species)));
+          if (wrong.length) warnings.push(`${wrong.map((i) => this.mons[s][i].setSpecies).join(', ')} came out but isn't in the ${bringN} you said you brought; fix your bring list.`);
+          for (const sp of preferred) {
+            if (chosen.length >= bringN) break;
+            const i = this.mons[s].findIndex((m, k) => !chosen.includes(k) && sameSpecies(sp, m.species));
+            if (i >= 0) { chosen.push(i); flags.push(!this.mons[s][i].seen); }
+          }
+        }
+        return { idx: chosen, unseenFlags: flags };
+      }
       // pad with unseen preview entries (preferred species first, e.g. the user's real bring)
       const cands = this.mons[s].map((m, i) => ({ m, i })).filter(({ m, i }) => !m.seen && !chosen.includes(i));
       const order = [...cands].sort((a, b) => {
@@ -602,8 +644,8 @@ export class LiveBattle {
     };
 
     const sides: { s: Side; si: 0 | 1; sets: PokemonSet[] | null; idx: number[]; flags: boolean[] }[] = [
-      { s: me, si: 0, sets: mySets, ...(() => { const r = pick(me!, opts.myBring); return { idx: r.idx, flags: r.unseenFlags }; })() },
-      { s: foe, si: 1, sets: oppSets, ...(() => { const r = pick(foe, undefined); return { idx: r.idx, flags: r.unseenFlags }; })() },
+      { s: me, si: 0, sets: mySets, ...(() => { const r = pick(me!, opts.myBring, true); return { idx: r.idx, flags: r.unseenFlags }; })() },
+      { s: foe, si: 1, sets: oppSets, ...(() => { const r = pick(foe, opts.oppLikely); return { idx: r.idx, flags: r.unseenFlags }; })() },
     ];
 
     const built: { sets: PokemonSet[]; knowns: any[]; guessedFlags: boolean[] }[] = [];
@@ -679,6 +721,7 @@ export class LiveBattle {
           if (lm.ability && toId(lm.ability) !== toId(mon.set.ability)) warnings.push(`Your ${mon.set.species} showed ${lm.ability}, not ${mon.set.ability} as in your set.`);
         }
         if (lm.isMega) op({ target: 'mon', side: sd.si, mon: k, field: 'isMega', value: true });
+        if (lm.forme && !lm.fainted) op({ target: 'mon', side: sd.si, mon: k, field: 'forme', value: lm.forme });
         // HP
         const info = opts.speciesInfo?.[mon.set.species];
         let maxHp: number | null = null;
@@ -740,7 +783,8 @@ export class LiveBattle {
     state.liveRoom = this.roomId;
     const fs = this.forceSwitchSides.map((s) => (s === me ? 0 : 1) as 0 | 1);
     warnings.push('Live spectate sees HP as a percentage only; PP, sleep/toxic counters and Protect streaks are not tracked.');
-    return { state: state as BattleState, warnings: Array.from(new Set(warnings)), mySide: me, unseen, guessed, phase: this.phase, forceSwitch: fs };
+    return { state: state as BattleState, warnings: Array.from(new Set(warnings)), mySide: me, unseen, guessed, phase: this.phase, forceSwitch: fs,
+      myBringUnknown: Math.max(0, Math.min(bringN, this.teamSize[me] ?? bringN) - sides[0].idx.length) };
   }
 }
 
