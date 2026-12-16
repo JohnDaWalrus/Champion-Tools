@@ -39,6 +39,8 @@ export async function applyEvents(state: any, events: any[], sim: Sim): Promise<
       const body: any = { state: st, seed: Math.trunc(Number(ev.seed) || 1) };
       if (ev.p1Key) body.p1Key = ev.p1Key;
       if (ev.p2Key) body.p2Key = ev.p2Key;
+      if (Array.isArray(ev.p1Replacements) && ev.p1Replacements.length) body.p1Replacements = ev.p1Replacements;
+      if (Array.isArray(ev.p2Replacements) && ev.p2Replacements.length) body.p2Replacements = ev.p2Replacements;
       const r = await sim.post('/simulate/turn', body);
       const before = st;
       st = r.state;

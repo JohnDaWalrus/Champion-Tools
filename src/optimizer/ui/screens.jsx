@@ -100,23 +100,52 @@ export function ImportModal({ open, onClose, onImported, formatId }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [warnings, setWarnings] = useState([]);
+  const [review, setReview] = useState(null); // species-list imports: the guessed sets to look over
   const go = async () => {
-    setBusy(true); setError(null);
+    setBusy(true); setError(null); setReview(null);
     try {
       const r = await api.importText(text, formatId, name);
       setWarnings(r.warnings || []);
       onImported(r.team, r.warnings || []);
-      if (!(r.warnings || []).length) onClose();
+      if (r.guessed) setReview({ team: r.team, guessed: r.guessed });
+      else if (!(r.warnings || []).length) onClose();
     } catch (e) { setError(e); }
     setBusy(false);
   };
+  const editSets = async () => {
+    if (!review) return;
+    const { text: full } = await api.exportText(review.team);
+    setText(full); setReview(null); setWarnings([]);
+  };
   return (
     <Modal open={open} onClose={onClose} title="Import a team">
-      <p className="text-sm text-lav-700 mb-3">In Pokémon Showdown open the teambuilder, choose your team, click <b>Import/Export</b> and paste the text here. Champions Stat Points (e.g. <code>EVs: 2 HP / 32 Atk / 32 Spe</code>) and classic EVs both work.</p>
+      <p className="text-sm text-lav-700 mb-3">In Pokémon Showdown open the teambuilder, choose your team, click <b>Import/Export</b> and paste the text here. Champions Stat Points (e.g. <code>EVs: 2 HP / 32 Atk / 32 Spe</code>) and classic EVs both work. You can also paste just the names, like the team preview line <code>Absol / Empoleon / Rillaboom / Milotic / Garchomp / Arcanine</code>, and each one gets its most-used set.</p>
       <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Team name" className="w-full rounded-full border border-lav-200 px-4 py-2 mb-2 outline-none focus:ring-2 focus:ring-violet-300" />
-      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={12} placeholder={'Sneasler @ White Herb\nAbility: Unburden\nEVs: 2 HP / 32 Atk / 32 Spe\nJolly Nature\n- Fake Out\n- Close Combat\n- Dire Claw\n- Protect'}
+      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={12} placeholder={'Absol / Empoleon / Rillaboom / Milotic / Garchomp / Arcanine\n\nor a full export:\nSneasler @ White Herb\nAbility: Unburden\nEVs: 2 HP / 32 Atk / 32 Spe\nJolly Nature\n- Fake Out\n- Close Combat\n- Dire Claw\n- Protect'}
         className="w-full rounded-2xl border border-lav-200 p-3 font-mono text-xs outline-none focus:ring-2 focus:ring-violet-300" />
       <ErrorBox error={error} />
+      {review && (
+        <div className="mt-2 rounded-2xl bg-lav-50 border border-lav-200 p-3 text-sm" data-testid="species-review">
+          <div className="font-semibold text-lav-900 mb-1">Filled in from the names. Look these over:</div>
+          <div className="space-y-1.5">
+            {review.team.pokemon.map((m, i) => (
+              <div key={i} className="flex items-start gap-2 rounded-xl bg-white p-2 border border-lav-100">
+                <Sprite species={m.species} size={40} />
+                <div className="min-w-0 text-xs text-lav-800">
+                  <div className="font-bold text-lav-950">{m.species}{m.item ? ` @ ${m.item}` : ''}</div>
+                  <div>{m.ability} · {m.nature}{m.sp ? ' · ' + Object.entries(m.sp).filter(([, v]) => v).map(([k, v]) => `${v} ${k}`).join(' / ') : ''}</div>
+                  <div>{(m.moves || []).join(' · ')}</div>
+                  <div className="text-amber-700">{review.guessed[i]?.source === 'basic legal set' ? 'Guessed set (no usage data)' : `Most-used set${review.guessed[i]?.itemPct ? ` (${review.guessed[i].itemPct}% run ${review.guessed[i].item})` : ''} · ${review.guessed[i]?.source || ''}`}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-2 mt-2">
+            <Button kind="soft" onClick={editSets} data-testid="edit-guessed">Edit these sets</Button>
+            <Button onClick={onClose}>Use this team</Button>
+          </div>
+        </div>
+      )}
       {warnings.length > 0 && (
         <div className="mt-2 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-sm p-3">
           <div className="font-semibold mb-1">Imported, with notes:</div>

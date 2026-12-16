@@ -465,9 +465,26 @@ function refreshRequest(battle) {
   battle.makeRequest('move');
 }
 
+/**
+ * Original state index of a Showdown Pokémon. Showdown swaps `position` on every switch, so position -> index via
+ * `order` is only right before the first switch. Species Clause makes the set's species a stable key per side.
+ */
+let legacyIndex = false;
+/** Tests only: reproduce the desktop backend's position-based mapping (which mislabels Pokémon after a switch). */
+function setLegacyIndex(on) { legacyIndex = !!on; }
+function origIndex(pk, baseState, order) {
+  if (legacyIndex) return order[pk.side.id][pk.position];
+  const si = pk.side.id === 'p1' ? 0 : 1;
+  const want = toID(pk.set && pk.set.species);
+  const list = baseState.sides[si].pokemon;
+  for (let i = 0; i < list.length; i++) if (toID(list[i].set.species) === want) return i;
+  return order[pk.side.id][pk.position];
+}
+
 /** Read a Battle back into canonical-state shape (for results, What-If and tests). */
 function extractState(battle, baseState, order) {
   const out = JSON.parse(JSON.stringify(baseState));
+  const oi = (pk) => origIndex(pk, baseState, order);
   out.turn = battle.turn;
   const f = battle.field;
   out.field = {
@@ -482,7 +499,7 @@ function extractState(battle, baseState, order) {
     const bside = battle[sid];
     const side = out.sides[si];
     const ord = order[sid];
-    side.active = bside.active.map(p => (p ? ord[p.position] : null));
+    side.active = bside.active.map(p => (p ? oi(p) : null));
     side.megaUsed = bside.pokemon.every(p => !p.canMegaEvo) && bside.pokemon.some(p => p.species.isMega);
     const sc = bside.sideConditions;
     side.conditions = {};
@@ -494,12 +511,12 @@ function extractState(battle, baseState, order) {
       if (slc.wish) o.wish = { hp: slc.wish.hp };
       if (slc.futuremove) {
         const src = slc.futuremove.source;
-        o.futureMove = { move: slc.futuremove.move, turnsLeft: Math.max(1, slc.futuremove.endingTurn - battle.getOverflowedTurnCount() + 1), sourceIndex: src ? order[src.side.id][src.position] : null };
+        o.futureMove = { move: slc.futuremove.move, turnsLeft: Math.max(1, slc.futuremove.endingTurn - battle.getOverflowedTurnCount() + 1), sourceIndex: src ? oi(src) : null };
       }
       return o;
     });
     bside.pokemon.forEach(pk => {
-      const origIdx = ord[pk.position];
+      const origIdx = oi(pk);
       const ps = side.pokemon[origIdx];
       ps.hp = pk.hp; ps.maxHp = pk.maxhp; ps.hpPercent = pk.maxhp ? Math.round(1000 * pk.hp / pk.maxhp) / 10 : 0;
       if (si === 1) ps.hpMode = 'percent'; // the opponent's exact HP is never observed, only the HP bar
@@ -529,10 +546,10 @@ function extractState(battle, baseState, order) {
       if (pk.volatiles.mustrecharge) v.mustRecharge = true;
       if (pk.transformed && pk.isActive) {
         const src = battle.getAllPokemon().find(o => o !== pk && o.species === pk.species && !o.transformed);
-        if (src) v.transformed = { side: src.side.id, index: order[src.side.id][src.position] };
+        if (src) v.transformed = { side: src.side.id, index: oi(src) };
       }
       ps.volatiles = v;
-      if (pk.hasAbility && pk.hasAbility('illusion')) ps.illusion = pk.illusion ? ord[pk.illusion.position] : null;
+      if (pk.hasAbility && pk.hasAbility('illusion')) ps.illusion = pk.illusion ? oi(pk.illusion) : null;
     });
   });
   out.ended = !!battle.ended;
@@ -540,4 +557,4 @@ function extractState(battle, baseState, order) {
   return out;
 }
 
-export { buildBattle, extractState, toShowdownSet, normalizeSeed, refreshRequest, UNSUPPORTED_STATE, SUPPORTED_EXTRA_STATE, WEATHER_IDS, TERRAIN_IDS, STATS, BOOSTS };
+export { buildBattle, extractState, origIndex, setLegacyIndex, toShowdownSet, normalizeSeed, refreshRequest, UNSUPPORTED_STATE, SUPPORTED_EXTRA_STATE, WEATHER_IDS, TERRAIN_IDS, STATS, BOOSTS };

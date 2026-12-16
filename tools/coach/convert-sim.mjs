@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 // Converts the desktop Battle Coach sim-service (CommonJS, Node) into browser ES modules under src/coach/sim/.
+// RETIRED (Dec 2026): src/coach/sim/{damage,calcChampions,workerCore,state}.js now carry web-only fixes; re-running this
+// would overwrite them. Only use it to diff against the desktop sources, never to write over src/coach/sim.
 // Usage: node tools/coach/convert-sim.mjs [path/to/battle-coach]   (default ~/workspace/user/files/battle-coach)
 // The desktop source is only READ. ps.js / pool.js / worker.js / server.js are replaced by hand-written
 // browser files (src/coach/sim/ps.js, src/coach/pool.ts, src/coach/sim.worker.ts, src/coach/backend/simApi.ts).

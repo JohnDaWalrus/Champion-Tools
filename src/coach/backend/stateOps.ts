@@ -94,6 +94,15 @@ export function applyOp(state: any, op: any): void {
       v.forEach((i: number | null, slot: number) => {
         if (i !== null && (slot >= old.length || old[slot] !== i)) { const m = sd.pokemon[i]; m.activeTurns = 0; m.boosts = {}; m.volatiles = {}; }
       });
+    } else if (f === 'swapBrought') {
+      // a Pokémon that wasn't in the assumed brought list turns up: it takes the place of a benched one that has not been seen
+      if (!v || typeof v !== 'object' || !isInt(v.mon) || !v.set || !v.set.species) throw new StateError('swapBrought needs {mon, set}');
+      const m = sd.pokemon[v.mon];
+      if (!m) throw new StateError(`No Pokémon at index ${v.mon}`);
+      if (sd.active.includes(v.mon)) throw new StateError(`${m.set.species} is on the field and can't be swapped out of the brought list.`);
+      if (m.fainted) throw new StateError(`${m.set.species} already fainted, so it was brought.`);
+      if (sd.pokemon.some((p: any, i: number) => i !== v.mon && toId(p.set.species) === toId(v.set.species))) throw new StateError(`${v.set.species} is already in the brought list.`);
+      sd.pokemon[v.mon] = newMon(v.set, isInt(v.teamIndex) ? v.teamIndex : -1, v.known || undefined);
     } else if (f === 'megaUsed') sd.megaUsed = truthy(v);
     else if (f.startsWith('slot.')) {
       const parts = f.split('.');

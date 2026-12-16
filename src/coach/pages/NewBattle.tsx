@@ -4,10 +4,50 @@ import type { ParseResponse, PokemonSet, Regulation, Session } from '../types';
 import { api } from '../api';
 import { useCoach } from '../store';
 import { ErrorBox, Sprite } from '../components/ui';
-import { TeamImport, SetSummary } from '../components/TeamImport';
+import { TeamImport } from '../components/TeamImport';
+import { LeadAdvisor } from '../components/LeadAdvisor';
 import { regulationForShared } from '../bridge';
 
-type OppMode = 'paste' | 'species' | 'saved';
+type OppMode = 'paste' | 'saved';
+const STEPS = ['Your team', 'Their team', 'Your pick', 'Their lead'] as const;
+
+function StepPills({ step, setStep, can }: { step: number; setStep: (n: number) => void; can: (n: number) => boolean }) {
+  return (
+    <ol className="flex gap-1" aria-label="Steps">
+      {STEPS.map((l, i) => (
+        <li key={l} className="min-w-0 flex-1">
+          <button type="button" disabled={!can(i)} onClick={() => setStep(i)} aria-current={i === step ? 'step' : undefined}
+            className={`w-full truncate rounded-full border px-1 py-1 text-[11px] font-semibold ${i === step ? 'border-neon-cyan bg-cyan-500/20 text-white' : i < step ? 'border-emerald-500/50 text-emerald-300' : 'border-ink-600 text-slate-400'} disabled:opacity-40`}>
+            {i + 1}. {l}
+          </button>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function SpriteRow({ sets }: { sets: PokemonSet[] }) {
+  return <div className="flex flex-wrap gap-1">{sets.map((s, i) => <span key={i} className="flex flex-col items-center text-[10px] text-slate-300"><Sprite species={s.species} size={44} />{s.species}</span>)}</div>;
+}
+
+/** Tap-to-pick grid: order of taps = order brought; the first `leads` are the leads. */
+function PickGrid({ sets, picked, max, leads, onChange, label }: { sets: PokemonSet[]; picked: number[]; max: number; leads: number; onChange: (p: number[]) => void; label: string }) {
+  return (
+    <div className="grid grid-cols-3 gap-2 sm:grid-cols-6" aria-label={label}>
+      {sets.map((s, i) => {
+        const pos = picked.indexOf(i);
+        return (
+          <button key={i} type="button" aria-pressed={pos >= 0} aria-label={`${label}: ${s.species}`}
+            onClick={() => onChange(pos >= 0 ? picked.filter(x => x !== i) : picked.length < max ? [...picked, i] : picked)}
+            className={`relative flex flex-col items-center rounded-xl border p-1 text-xs ${pos >= 0 ? 'border-neon-cyan bg-ink-800 shadow-glow' : 'border-ink-600 bg-ink-900 opacity-60'}`}>
+            <Sprite species={s.species} size={56} /><span className="truncate">{s.species}</span>
+            {pos >= 0 && <span className={`chip absolute left-1 top-1 ${pos < leads ? 'bg-fuchsia-600' : 'bg-ink-600'}`}>{pos < leads ? 'Lead' : 'Back'}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 export function NewBattle({ onCreated }: { onCreated: (s: Session) => void }) {
   const regs = useQuery({ queryKey: ['regs'], queryFn: api.regulations });
@@ -17,125 +57,134 @@ export function NewBattle({ onCreated }: { onCreated: (s: Session) => void }) {
   const teams = useQuery({ queryKey: ['teams'], queryFn: () => api.teams() });
   const [regId, setRegId] = useState<string>('');
   const reg: Regulation | undefined = regs.data?.regulations.find(r => r.id === (regId || regs.data?.default));
+  const [step, setStep] = useState(0);
   const [mine, setMine] = useState<PokemonSet[] | null>(null);
   const [mineTeamId, setMineTeamId] = useState<number | null>(null);
   const [opp, setOpp] = useState<PokemonSet[] | null>(null);
   const [oppTeamId, setOppTeamId] = useState<number | null>(null);
   const [oppMode, setOppMode] = useState<OppMode>('paste');
   const [ots, setOts] = useState(false);
-  const [speciesText, setSpeciesText] = useState('');
-  const [fillNotes, setFillNotes] = useState<string[]>([]);
-  const [myBring, setMyBring] = useState<number[]>([]);
-  const [oppBring, setOppBring] = useState<number[]>([]);
+  const [oppGuessed, setOppGuessed] = useState(false);
+  const [myPick, setMyPick] = useState<number[]>([]);
+  const [oppLead, setOppLead] = useState<number[]>([]);
+  const [oppBack, setOppBack] = useState<number[]>([]);
   const [name, setName] = useState('');
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const plan = (fromOpt as any)?.plan as { lead?: string[] } | undefined;
 
-  useEffect(() => { setMyBring([]); setOppBring([]); }, [regId]);
-  if (!reg) return <p className="text-sm text-slate-400">Loading regulations…</p>;
+  useEffect(() => { setMyPick([]); setOppLead([]); setOppBack([]); }, [regId]);
+  if (!reg) return <p className="text-sm text-slate-400">Loading…</p>;
   const nActive = reg.gameType === 'doubles' ? 2 : 1;
-
-  const toggle = (list: number[], set: (x: number[]) => void, i: number) => {
-    if (list.includes(i)) set(list.filter(x => x !== i));
-    else if (list.length < reg.bringSize) set([...list, i]);
-  };
+  const myDefault = (sets: PokemonSet[]) => Array.from({ length: Math.min(reg.bringSize, sets.length) }, (_, i) => i);
+  const can = (n: number) => n === 0 || (n === 1 && !!mine) || (n >= 2 && !!mine && !!opp) && (n < 3 || myPick.length >= nActive);
 
   const create = async () => {
     setBusy(true); setErr(null);
     try {
+      const leads = oppLead.length === nActive ? oppLead : Array.from({ length: nActive }, (_, i) => i);
+      const rest = (opp || []).map((_, i) => i).filter(i => !leads.includes(i));
+      const back = [...oppBack.filter(i => !leads.includes(i)), ...rest.filter(i => !oppBack.includes(i))].slice(0, Math.max(0, Math.min(reg.bringSize, opp!.length) - leads.length));
+      const myBring = myPick.length >= nActive ? myPick : myDefault(mine!);
       const s = await api.createBattle({
         name: name || `Battle ${new Date().toLocaleString()}`, regulationId: reg.id,
         myTeamId: mineTeamId ?? undefined, mySets: mineTeamId ? undefined : mine,
         opponentTeamId: oppTeamId ?? undefined, opponentSets: oppTeamId ? undefined : opp,
-        myBring, opponentBring: oppBring, openTeamSheet: oppMode !== 'species' && ots,
+        myBring, opponentBring: [...leads, ...back], openTeamSheet: !oppGuessed && ots,
         myLeads: Array.from({ length: nActive }, (_, i) => i), opponentLeads: Array.from({ length: nActive }, (_, i) => i),
+        opponentBringKnown: oppBack.length > 0,
       });
       onCreated(s);
     } catch (e) { setErr(e); } finally { setBusy(false); }
   };
 
   const savedMine = teams.data?.filter(t => t.regulationId === reg.id) ?? [];
+  const next = (n: number) => { setStep(n); window.scrollTo({ top: 0, behavior: 'smooth' }); };
 
   return (
-    <div className="space-y-4">
-      <div className="panel flex flex-wrap items-end gap-3">
-        <label className="text-xs"><span className="label">Regulation</span>
-          <select className="input" value={reg.id} onChange={e => setRegId(e.target.value)} aria-label="Regulation">
-            {regs.data!.regulations.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
-          </select></label>
-        <div className="text-xs text-slate-400">{reg.gameType} · bring {reg.bringSize} of {reg.teamSize} · Lv {50} · {reg.statPoints.perStatMax} SP per stat / {reg.statPoints.totalMax} total · Mega {reg.mechanics.mega ? 'on' : 'off'} · Tera off</div>
-        <label className="ml-auto text-xs"><span className="label">Battle name</span><input className="input" value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Ladder game 12" /></label>
-      </div>
+    <div className="mx-auto max-w-3xl space-y-3">
+      <StepPills step={step} setStep={setStep} can={can} />
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <div className="panel space-y-2">
-          <h2 className="panel-title">1 · My team</h2>
+      {step === 0 && (
+        <section className="panel space-y-2" aria-label="Your team">
+          <h2 className="font-display text-xl font-bold">Your team</h2>
+          {fromOpt && !mineTeamId && <div className="rounded border border-neon-cyan/40 bg-neon-cyan/10 p-2 text-xs text-slate-200" role="status">Got “{fromOpt.name}” from the Optimizer.</div>}
           {savedMine.length > 0 && (
-            <label className="block text-xs"><span className="label">Use a saved team</span>
-              <select className="input" value={mineTeamId ?? ''} onChange={e => { const t = savedMine.find(x => x.id === Number(e.target.value)); setMineTeamId(t ? t.id : null); setMine(t ? t.sets : null); setMyBring([]); }}>
-                <option value="">— paste instead —</option>{savedMine.map(t => <option key={t.id} value={t.id}>{t.name} ({t.kind})</option>)}
+            <label className="block text-xs"><span className="label">Saved team</span>
+              <select className="input" value={mineTeamId ?? ''} onChange={e => { const t = savedMine.find(x => x.id === Number(e.target.value)); setMineTeamId(t ? t.id : null); setMine(t ? t.sets : null); setMyPick(t ? myDefault(t.sets) : []); }}>
+                <option value="">— paste instead —</option>{savedMine.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
               </select></label>
           )}
-          {fromOpt && !mineTeamId && <div className="rounded border border-neon-cyan/40 bg-neon-cyan/10 p-2 text-xs text-slate-200" role="status">Team “{fromOpt.name}” received from the Team Optimizer. Check it below, then pick who you bring.</div>}
-          {!mineTeamId && <TeamImport key={`${reg.id}:${fromOpt ? fromOpt.sent : 0}`} regulationId={reg.id} label="My team" initialText={fromOpt?.showdown || ''} autoImport={!!fromOpt} onParsed={(r: ParseResponse) => { setMine(r.valid ? r.sets : null); setMyBring([]); }} />}
-          {mineTeamId && mine && <div className="grid gap-1 md:grid-cols-2">{mine.map((s, i) => <SetSummary key={i} s={s} />)}</div>}
-        </div>
-        <div className="panel space-y-2">
-          <h2 className="panel-title">2 · Opponent team</h2>
-          <div className="flex flex-wrap gap-1" role="tablist">
-            {(['paste', 'species', 'saved'] as OppMode[]).map(m => <button key={m} role="tab" aria-selected={oppMode === m} className={`tab ${oppMode === m ? 'tab-active' : ''}`} onClick={() => { setOppMode(m); setOpp(null); setOppTeamId(null); setOppBring([]); }}>{m === 'paste' ? 'Paste sets' : m === 'species' ? 'Species only (team preview)' : 'Saved'}</button>)}
-          </div>
-          {oppMode === 'paste' && (<>
-            <TeamImport regulationId={reg.id} label="Opponent team" allowIllegal onParsed={(r) => { setOpp(r.parseErrors.length ? null : r.sets); setOppBring([]); }} />
-            <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={ots} onChange={e => setOts(e.target.checked)} />Open team sheet: these items, abilities and moves are CONFIRMED (Stat Points stay inferred)</label>
-          </>)}
-          {oppMode === 'species' && (
-            <div className="space-y-2">
-              <label className="label" htmlFor="opp-species">Opponent species, one per line or comma separated</label>
-              <textarea id="opp-species" className="input h-28 font-mono text-xs" value={speciesText} onChange={e => setSpeciesText(e.target.value)} placeholder={'Gholdengo\nRotom-Wash\nDragonite\nPelipper\nArchaludon\nFarigiraf'} />
-              <button className="btn" onClick={async () => {
-                setErr(null);
-                try { const r = await api.fillTeam(speciesText.split(/[\n,]+/).map(s => s.trim()).filter(Boolean), reg.id); setOpp(r.sets); setFillNotes(r.notes); setOppBring([]); } catch (e) { setErr(e); }
-              }}>Build likely sets from usage data</button>
-              {fillNotes.map(n => <div key={n} className="text-xs text-slate-400">{n}</div>)}
-              <p className="text-xs text-slate-400">Every field starts UNKNOWN; the analysis samples sets from the belief model and updates as you reveal moves/items.</p>
-            </div>
-          )}
-          {oppMode === 'saved' && (
-            <select className="input" value={oppTeamId ?? ''} onChange={e => { const t = teams.data?.find(x => x.id === Number(e.target.value)); setOppTeamId(t ? t.id : null); setOpp(t ? t.sets : null); setOppBring([]); }} aria-label="Saved opponent team">
-              <option value="">— choose —</option>{teams.data?.filter(t => t.regulationId === reg.id).map(t => <option key={t.id} value={t.id}>{t.name} ({t.kind})</option>)}
-            </select>
-          )}
-          {opp && oppMode !== 'paste' && <div className="grid gap-1 md:grid-cols-2">{opp.map((s, i) => <SetSummary key={i} s={s} />)}</div>}
-        </div>
-      </div>
-
-      {mine && opp && (
-        <div className="panel space-y-3">
-          <h2 className="panel-title">3 · Brought Pokémon (pick {reg.bringSize}; the first {nActive} picked lead)</h2>
-          {[{ label: 'Mine', sets: mine, bring: myBring, set: setMyBring }, { label: 'Opponent', sets: opp, bring: oppBring, set: setOppBring }].map(row => (
-            <div key={row.label}>
-              <div className="label mb-1">{row.label}</div>
-              <div className="flex flex-wrap gap-2">
-                {row.sets.map((s, i) => {
-                  const pos = row.bring.indexOf(i);
-                  return (
-                    <button key={i} type="button" aria-pressed={pos >= 0} onClick={() => toggle(row.bring, row.set, i)}
-                      className={`relative flex w-28 flex-col items-center rounded-lg border p-1 text-xs ${pos >= 0 ? 'border-neon-cyan bg-ink-800 shadow-glow' : 'border-ink-600 bg-ink-900 opacity-70'}`}>
-                      <Sprite species={s.species} size={56} />{s.species}
-                      {pos >= 0 && <span className={`chip absolute left-1 top-1 ${pos < nActive ? 'bg-fuchsia-600' : 'bg-ink-600'}`}>{pos < nActive ? `Lead ${pos + 1}` : `#${pos + 1}`}</span>}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-          <ErrorBox error={err} />
-          <button className="btn btn-primary" disabled={busy || myBring.length < nActive || oppBring.length < nActive} onClick={create}>Start battle</button>
-        </div>
+          {!mineTeamId && <TeamImport key={`${reg.id}:${fromOpt ? fromOpt.sent : 0}`} regulationId={reg.id} label="My team" fillDefaults initialText={fromOpt?.showdown || ''} autoImport={!!fromOpt} onParsed={(r: ParseResponse) => { setMine(r.valid ? r.sets : null); setMyPick(r.valid ? myDefault(r.sets) : []); }} />}
+          {mineTeamId && mine && <SpriteRow sets={mine} />}
+          <button className="btn btn-primary w-full py-3" disabled={!mine} onClick={() => next(1)}>Next: their team →</button>
+        </section>
       )}
+
+      {step === 1 && (
+        <section className="panel space-y-2" aria-label="Their team">
+          <h2 className="font-display text-xl font-bold">Their team</h2>
+          <p className="text-xs text-slate-400">Paste the team preview line, e.g. <span className="font-mono">Absol / Empoleon / Rillaboom / …</span>, or their full sets.</p>
+          {oppMode === 'paste' && (<>
+            <TeamImport regulationId={reg.id} label="Opponent team" allowIllegal onParsed={(r) => { setOpp(r.parseErrors.length || !r.sets.length ? null : r.sets); setOppGuessed(!!r.guessed); if (r.guessed) setOts(false); setOppLead([]); setOppBack([]); }} />
+            {opp && !oppGuessed && <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={ots} onChange={e => setOts(e.target.checked)} />These are their real sets (open team sheet)</label>}
+          </>)}
+          {oppMode === 'saved' && (<>
+            <select className="input" value={oppTeamId ?? ''} onChange={e => { const t = teams.data?.find(x => x.id === Number(e.target.value)); setOppTeamId(t ? t.id : null); setOpp(t ? t.sets : null); }} aria-label="Saved opponent team">
+              <option value="">— choose —</option>{teams.data?.filter(t => t.regulationId === reg.id).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+            {opp && <SpriteRow sets={opp} />}
+          </>)}
+          <button className="text-xs text-sky-300 underline" onClick={() => { setOppMode(oppMode === 'paste' ? 'saved' : 'paste'); setOpp(null); setOppTeamId(null); }}>{oppMode === 'paste' ? 'Use a saved team instead' : 'Paste instead'}</button>
+          <div className="flex gap-2"><button className="btn" onClick={() => next(0)}>←</button>
+            <button className="btn btn-primary flex-1 py-3" disabled={!opp} onClick={() => next(2)}>Next: who you bring →</button></div>
+        </section>
+      )}
+
+      {step === 2 && mine && opp && (
+        <section className="space-y-3" aria-label="Your pick">
+          <LeadSlot reg={reg} mine={mine} opp={opp} plan={plan} onUse={(bring) => setMyPick(bring)} />
+          <div className="panel space-y-2">
+            <h2 className="font-display text-xl font-bold">Your pick</h2>
+            <p className="text-xs text-slate-400">Tap {reg.bringSize} to bring. The first {nActive} you tap lead.</p>
+            <PickGrid sets={mine} picked={myPick} max={reg.bringSize} leads={nActive} onChange={setMyPick} label="Bring" />
+            <div className="flex gap-2"><button className="btn" onClick={() => next(1)}>←</button>
+              <button className="btn btn-primary flex-1 py-3" disabled={myPick.length < Math.min(reg.bringSize, mine.length)} onClick={() => next(3)}>Next: their lead →</button></div>
+          </div>
+        </section>
+      )}
+
+      {step === 3 && mine && opp && (
+        <section className="panel space-y-3" aria-label="Their lead">
+          <h2 className="font-display text-xl font-bold">Who did they lead with?</h2>
+          <p className="text-xs text-slate-400">Tap the {nActive} they sent out. Not started yet? Just press Start — you can change it on the field.</p>
+          <PickGrid sets={opp} picked={oppLead} max={nActive} leads={nActive} onChange={setOppLead} label="Their lead" />
+          <details className="text-xs"><summary className="text-slate-300">Know who else they brought?</summary>
+            <p className="my-1 text-slate-400">Optional. If you skip this, the coach lets any of their Pokémon come in later.</p>
+            <PickGrid sets={opp} picked={oppBack.filter(i => !oppLead.includes(i))} max={Math.max(0, reg.bringSize - nActive)} leads={0} onChange={setOppBack} label="Their back" />
+          </details>
+          <details className="text-xs"><summary className="text-slate-300">Options</summary>
+            <div className="mt-1 flex flex-wrap items-end gap-2">
+              <label><span className="label">Format</span>
+                <select className="input" value={reg.id} onChange={e => setRegId(e.target.value)} aria-label="Regulation">
+                  {regs.data!.regulations.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+                </select></label>
+              <label><span className="label">Battle name</span><input className="input" value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Ladder game 12" /></label>
+            </div>
+          </details>
+          <ErrorBox error={err} />
+          <div className="flex gap-2"><button className="btn" onClick={() => next(2)}>←</button>
+            <button className="btn btn-primary flex-1 py-3 font-display tracking-widest" disabled={busy} onClick={create}>{busy ? 'Starting…' : 'START BATTLE'}</button></div>
+        </section>
+      )}
+      {step < 2 && <p className="text-center text-[11px] text-slate-500">{reg.name} · bring {reg.bringSize} of {reg.teamSize} · Lv 50</p>}
     </div>
   );
+}
+
+/** Lead advice placeholder until the team-preview recommender is wired in. */
+function LeadSlot(props: { reg: Regulation; mine: PokemonSet[]; opp: PokemonSet[]; plan?: { lead?: string[] }; onUse: (bring: number[]) => void }) {
+  return <LeadAdvisor {...props} />;
 }
 
 export function useBattleQueries(id: number | null) {

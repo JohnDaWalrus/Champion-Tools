@@ -102,8 +102,8 @@ export function useJob(jobId: string | null) {
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   useEffect(() => {
-    if (!jobId) return;
-    setProgress(null); setResult(null); setError(null); setRunning(true);
+    setProgress(null); setResult(null); setError(null); setRunning(!!jobId);
+    if (!jobId) return; // e.g. a new turn with no analysis yet: don't keep showing the last turn's answer
     let closed = false;
     const unsub = subscribeJob(jobId, (ev) => {
       if (ev.type === 'progress') setProgress(ev);

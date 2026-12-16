@@ -11,14 +11,18 @@ import { Scenario } from './pages/Scenario';
 import { History } from './pages/History';
 import { Settings } from './pages/Settings';
 import { ReplayImport } from './pages/ReplayImport';
+import { Live } from './pages/Live';
 import { useCoach } from './store';
 import { takeIncoming } from './bridge';
 import { onJobsChange, runningJobs } from './backend/jobs';
 import { useWakeLock } from '../shared/background';
 import './coach.css';
 
+const MAIN_NAV = [
+  { to: '/coach', label: 'Battle' },
+  { to: '/coach/live', label: 'Live' },
+];
 const NAV = [
-  { to: '/coach', label: 'Battle Assistant' },
   { to: '/coach/replay', label: 'Import Replay' },
   { to: '/coach/calc', label: 'Damage Calc' },
   { to: '/coach/teams', label: 'Team Builder' },
@@ -83,17 +87,24 @@ function TeamBridge() {
 
 function Shell() {
   const loc = useLocation();
+  const inTools = NAV.some(n => loc.pathname.startsWith(n.to));
+  const [tools, setTools] = useState(inTools);
+  useEffect(() => { if (inTools) setTools(true); }, [inTools]);
   if (!loc.pathname.startsWith('/coach')) return null;
   return (
     <>
       <header className="border-b border-ink-700 bg-ink-950/90 backdrop-blur">
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
           <div className="font-display text-base font-bold tracking-wider sm:text-lg">
-            <span className="text-neon-red">POKÉMON</span> <span className="text-slate-100">CHAMPIONS</span> <span className="bg-gradient-to-r from-cyan-300 to-fuchsia-400 bg-clip-text text-transparent">AI BATTLE COACH</span>
+            <span className="text-neon-red">POKÉMON</span> <span className="hidden text-slate-100 sm:inline">CHAMPIONS</span> <span className="bg-gradient-to-r from-cyan-300 to-fuchsia-400 bg-clip-text text-transparent">BATTLE COACH</span>
           </div>
           <div className="ml-auto flex items-center gap-3"><WakeLockWhileRunning /><StatusDot /></div>
-          <nav aria-label="Battle Coach" className="-mx-1 flex w-full gap-1 overflow-x-auto px-1 pb-1">
-            {NAV.map(n => <NavLink key={n.to} to={n.to} end={n.to === '/coach'} className={({ isActive }) => `tab ${isActive || (n.to === '/coach' && loc.pathname === '/coach/new') ? 'tab-active' : ''}`}>{n.label}</NavLink>)}
+          <nav aria-label="Battle Coach" className="-mx-1 flex w-full flex-wrap gap-1 px-1 pb-1">
+            {MAIN_NAV.map(n => <NavLink key={n.to} to={n.to} end={n.to === '/coach'} className={({ isActive }) => `tab ${isActive || (n.to === '/coach' && loc.pathname === '/coach/new') ? 'tab-active' : ''}`}>{n.label}</NavLink>)}
+            <button type="button" className={`tab ml-auto ${inTools ? 'tab-active' : ''}`} aria-expanded={tools} onClick={() => setTools(t => !t)}>More tools {tools ? '▴' : '▾'}</button>
+            {tools && <div className="flex w-full gap-1 overflow-x-auto pb-1" aria-label="More tools">
+              {NAV.map(n => <NavLink key={n.to} to={n.to} className={({ isActive }) => `tab text-xs ${isActive ? 'tab-active' : ''}`}>{n.label}</NavLink>)}
+            </div>}
           </nav>
         </div>
       </header>
@@ -102,13 +113,14 @@ function Shell() {
           <Routes>
             <Route path="/coach" element={<BattleAssistant />} />
             <Route path="/coach/new" element={<BattleAssistant newMode />} />
+            <Route path="/coach/live" element={<Live />} />
             <Route path="/coach/replay" element={<ReplayImport />} />
             <Route path="/coach/calc" element={<DamageCalc />} />
             <Route path="/coach/teams" element={<TeamBuilder />} />
             <Route path="/coach/scenario" element={<Scenario />} />
             <Route path="/coach/history" element={<History />} />
             <Route path="/coach/settings" element={<Settings />} />
-            <Route path="*" element={<p className="text-sm text-slate-400">Unknown Battle Coach page. <NavLink className="text-sky-300 underline" to="/coach">Open the Battle Assistant</NavLink>.</p>} />
+            <Route path="*" element={<p className="text-sm text-slate-400">Unknown Battle Coach page. <NavLink className="text-sky-300 underline" to="/coach">Open the Battle Coach</NavLink>.</p>} />
           </Routes>
         </ErrorBoundary>
       </main>

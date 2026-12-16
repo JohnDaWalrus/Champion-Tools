@@ -24,7 +24,7 @@ export function BeliefPanel({ beliefs, compact = false }: { beliefs: Beliefs | u
             <Sprite species={p.species} size={32} />
             <span className="font-display font-bold">{p.species}</span>
             {p.usage !== null && <span className="text-[11px] text-slate-400">{p.usage}% usage</span>}
-            <span className={`chip ml-auto ${p.source === 'full-sets' ? 'bg-cyan-700/40' : p.source === 'smogon-usage' ? 'bg-sky-700/40' : p.source === 'confirmed' ? 'bg-emerald-700/40' : 'bg-amber-700/40'}`}>{p.source}</span>
+            <span className={`chip ml-auto ${p.source === 'full-sets' ? 'bg-cyan-700/40' : p.source === 'smogon-usage' ? 'bg-sky-700/40' : p.source === 'confirmed' ? 'bg-emerald-700/40' : 'bg-amber-700/40'}`}>{({ 'full-sets': 'team sheet', 'smogon-usage': 'usage stats', confirmed: 'confirmed' } as Record<string, string>)[p.source] || p.source}</span>
           </summary>
           <table className="mt-2 w-full text-xs">
             <tbody>

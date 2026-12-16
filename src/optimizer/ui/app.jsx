@@ -160,7 +160,11 @@ export function App({ initial = {}, active: tabActive = true }) {
       const { text } = await api.exportText(pt);
       const fmt = pt.format_id || formatId;
       const regulation = status?.formats?.[fmt]?.showdown_format || undefined;
-      await sendTeam('coach', { name, format: fmt.startsWith('bss') ? 'singles' : 'doubles', regulation, showdown: text, from: 'optimizer' });
+      // the game plan's leads/bring travel along so the Coach's lead advice can compare against them
+      const gp = t.game_plan;
+      const sp = (ids) => (ids || []).map((x) => { const id = String(x).toLowerCase().replace(/[^a-z0-9]/g, ''); const m = pt.pokemon.find((p) => String(p.species).toLowerCase().replace(/[^a-z0-9]/g, '') === id || String(p.id || '').toLowerCase() === id); return m ? m.species : null; }).filter(Boolean);
+      const plan = gp && sp(gp.leads).length ? { lead: sp(gp.leads), bring: sp(gp.bring) } : undefined;
+      await sendTeam('coach', { name, format: fmt.startsWith('bss') ? 'singles' : 'doubles', regulation, showdown: text, from: 'optimizer', plan });
     } catch (e) { notify(`Couldn't send to the Coach: ${e.message}`, 'error'); }
   };
   // Game plan edits (and its quick fixes, which can change a move or item) keep the wizard rules unless the species change

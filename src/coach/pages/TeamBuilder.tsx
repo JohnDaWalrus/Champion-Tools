@@ -60,7 +60,7 @@ export function TeamBuilder() {
             <label className="text-xs"><span className="label">Team name</span><input className="input" value={name} onChange={e => setName(e.target.value)} /></label>
             <label className="text-xs"><span className="label">Kind</span><select className="input" value={kind} onChange={e => setKind(e.target.value)}><option value="mine">My team</option><option value="opponent">Opponent / scouting</option></select></label>
           </div>
-          <TeamImport key={importKey} initialText={text} regulationId={reg} label="Team" allowIllegal={kind === 'opponent'} onParsed={(r, t) => { setText(t); setSets(r.parseErrors.length || (!r.valid && kind === 'mine') ? null : r.sets); }} />
+          <TeamImport key={importKey} initialText={text} regulationId={reg} label="Team" allowIllegal={kind === 'opponent'} fillDefaults={kind === 'mine'} onParsed={(r, t) => { setText(t); setSets(r.parseErrors.length || (!r.valid && kind === 'mine') ? null : r.sets); }} />
           <div className="flex flex-wrap gap-2">
             <button className="btn btn-primary" onClick={save} disabled={!sets}>{editing ? 'Save changes' : 'Save team'}</button>
             {sets && <button className="btn" onClick={async () => { const t = (await api.exportTeam(sets)).text; await navigator.clipboard?.writeText(t).catch(() => {}); setText(t); setMsg('Showdown export copied to clipboard.'); }}>Export (Showdown)</button>}

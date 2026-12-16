@@ -1,7 +1,7 @@
 // The coach's "virtual backend": same function signatures as the desktop frontend's api.ts, but instead of
 // fetch('/api/...') each call runs the ported FastAPI logic (backend/*.ts) in the page, persisting to IndexedDB,
 // and talks to the ported simulator (sim/*.js) running in Web Workers.
-import type { ReplayPreview, AnalysisResult, BattleState, Beliefs, Inspect, ParseResponse, PokemonSet, Regulation, Session, TeamRow, UsageSummary, SpeciesInfo, MoveInfo, DamageEntry } from './types';
+import type { ReplayPreview, AnalysisResult, BattleState, Beliefs, Inspect, ParseResponse, PokemonSet, Regulation, Session, TeamRow, UsageSummary, SpeciesInfo, MoveInfo, DamageEntry, ReplacementOption } from './types';
 import regulationsData from './sim/regulations.json';
 import * as battles from './backend/battles';
 import * as belief from './backend/belief';
@@ -11,9 +11,11 @@ import * as replayImport from './backend/replayImport';
 import { REPLAY_SOURCES, browserGet, type HttpGet } from './backend/replayUsage';
 import { exportTeam, parseTeam } from './backend/showdownFormat';
 import { StateError, applyOp, createState, reveal as revealOp } from './backend/stateOps';
-import { SimError, sim, poolInfo, defaultWorkers } from './backend/simClient';
+import { SimError, sim, poolInfo, defaultWorkers, analysisPool } from './backend/simClient';
+import { teamPreview as runTeamPreview, makePoolRunBatch, type TeamPreviewResult, type PreviewMode } from './backend/preview';
 import { COL, db, nextId, nowIso } from './backend/store';
 import { BENCHMARK_SETTINGS } from './backend/estimates';
+import { looksLikeSpeciesList, splitSpeciesList, resolveSpeciesNames, toID } from '../shared/speciesList';
 
 export const APP_VERSION = '2.0.0-web';
 
@@ -52,6 +54,95 @@ export function getRegulation(id?: string | null): any {
   const r = regs.regulations.find((x: any) => x.id === rid);
   if (!r) throw new ApiError(400, `Unknown regulation '${id}'`);
   return r;
+}
+
+// ------------------------------------------------------------------ species lists ("Absol / Empoleon / ...")
+export interface GuessInfo { species: string; pct: number; source: string; note?: string }
+/** Fill 1-6 species names with their most likely legal sets: current-regulation usage first, then the previous
+ *  regulation (e.g. M-C for M-D), then a legal default. Item Clause and one Mega are enforced; the Mega goes to the
+ *  explicitly named Mega, else the most likely holder. */
+export async function fillFromSpecies(names: string[], reg: any): Promise<{ sets: PokemonSet[]; guesses: GuessInfo[]; notes: string[]; errors: string[] }> {
+  const speciesList = await sim().get('/dex/species', { reg: reg.id });
+  const megas: any[] = [];
+  for (const x of speciesList) for (const m of x.megaFormes || []) megas.push({ name: m.name, base: x.name, stone: m.requiredItem || null });
+  const rr = resolveSpeciesNames(names, speciesList.map((x: any) => ({ name: x.name, base: x.baseSpecies })), megas);
+  if (rr.errors.length) return { sets: [], guesses: [], notes: rr.notes, errors: rr.errors };
+  const info: Record<string, any> = {}; for (const x of speciesList) info[x.name] = x;
+  const stones = new Set<string>(megas.map((m) => toID(m.stone || '')).filter(Boolean));
+  const tbl = ((await usage.getCached(reg.id)) || {}).species || {};
+  const prevId = String(reg.id).replace(/regmd$/, 'regmc');
+  let prevTbl: any = null;
+  const notes: string[] = rr.resolved.map((r) => r.note).filter(Boolean) as string[];
+  const work: any[] = [];
+  for (const r of rr.resolved) {
+    const sp = r.species;
+    const movesInfo = await sim().get('/dex/moves', { reg: reg.id, species: sp });
+    const doubles = reg.gameType === 'doubles';
+    const ranked = [...movesInfo].sort((a: any, b: any) => (b.id === 'protect' && doubles ? 1 : 0) - (a.id === 'protect' && doubles ? 1 : 0) || (b.basePower || 0) - (a.basePower || 0));
+    const legal = ranked.map((m: any) => m.name);
+    const has = (x: any) => !!(x && (((x.sets || []).length) || ((x.moves || []).length)));
+    let u = has(tbl[sp]) ? tbl[sp] : null; let source = reg.name;
+    if (!u) {
+      if (prevId !== reg.id) {
+        if (prevTbl === null) { try { prevTbl = ((await usage.getCached(prevId)) || {}).species || {}; } catch { prevTbl = {}; } }
+        if (has(prevTbl[sp])) { u = prevTbl[sp]; source = 'previous regulation (M-C)'; notes.push(`${sp}: no ${reg.name} usage yet, so its set comes from last regulation's data.`); }
+      }
+      if (!u) { source = 'legal default'; notes.push(`${sp}: no usage data, so it gets a basic legal set (strongest moves, common spread). Edit it if you know more.`); }
+    }
+    const usagePct = Number((u && (u.usage ?? u.usagePct ?? u.usage_pct)) || 0);
+    work.push({ r, sp, u, source, legal, usagePct, movesInfo });
+  }
+  const BAD = new Set(['hyperbeam', 'gigaimpact', 'hydrocannon', 'blastburn', 'frenzyplant', 'rockwrecker', 'prismaticlaser', 'eternabeam', 'meteorassault', 'roaroftime',
+    'selfdestruct', 'explosion', 'mistyexplosion', 'burnup', 'finalgambit', 'memento', 'lastresort', 'focuspunch', 'dreameater', 'belch', 'steelbeam', 'mindblown', 'skyattack', 'solarbeam', 'solarblade', 'futuresight', 'doomdesire', 'synchronoise', 'snore', 'shelltrap', 'fling', 'naturalgift', 'struggle', 'chatter']);
+  const FALLBACK_ITEMS = ['Sitrus Berry', 'Leftovers', 'Focus Sash', 'Life Orb', 'Lum Berry', 'Mental Herb', 'Safety Goggles', 'Covert Cloak', 'Shell Bell', 'Quick Claw', 'Scope Lens', 'White Herb', 'Bright Powder'];
+  const defaultSet = (w: any) => {
+    const si = info[w.sp] || {}; const bs = si.baseStats || {}; const types = si.types || [];
+    const phys = (bs.atk ?? 80) >= (bs.spa ?? 80); const fast = (bs.spe ?? 80) >= 85;
+    const cat = phys ? 'Physical' : 'Special';
+    const score = (m: any) => (m.basePower || 0) * (types.includes(m.type) ? 1.5 : 1) * (m.category === cat ? 1 : 0.55) * ((m.accuracy ?? 100) / 100);
+    const atk = w.movesInfo.filter((m: any) => m.category !== 'Status' && !BAD.has(m.id) && (m.basePower || 0) >= 50 && (m.priority || 0) >= 0).sort((a: any, b: any) => score(b) - score(a));
+    const moves: string[] = []; const seenT = new Set<string>();
+    if (reg.gameType === 'doubles' && w.movesInfo.some((m: any) => m.id === 'protect')) moves.push('Protect');
+    for (const m of atk) { if (moves.length >= 4) break; if (!seenT.has(m.type)) { moves.push(m.name); seenT.add(m.type); } }
+    for (const m of atk) { if (moves.length >= 4) break; if (!moves.includes(m.name)) moves.push(m.name); }
+    const k = phys ? 'atk' : 'spa';
+    const sp: any = { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 };
+    let nature: string;
+    if (fast) { Object.assign(sp, { hp: 2, [k]: 32, spe: 32 }); nature = phys ? 'Jolly' : 'Timid'; } else { Object.assign(sp, { hp: 32, [k]: 32, spd: 2 }); nature = phys ? 'Adamant' : 'Modest'; }
+    return { species: w.sp, item: '', ability: (si.abilities || [''])[0], nature, sp, moves };
+  };
+  const cands = (w: any, taken: Set<string>) => !w.u ? [{ set: defaultSet(w), weight: 0 }] : belief.buildCandidates(w.sp, info[w.sp], w.u, {}, { species: w.sp }, taken, null, w.legal).candidates || [];
+  // pick the Mega holder
+  let holder = work.findIndex((w) => w.r.mega);
+  if (holder < 0) {
+    let best = -1;
+    work.forEach((w, i) => { const c = cands(w, new Set())[0]; if (c && stones.has(toID(c.set.item))) { const sc = (w.usagePct || 1) * c.weight; if (sc > best) { best = sc; holder = i; } } });
+  }
+  const order = work.map((_, i) => i).sort((a, b) => (a === holder ? -1 : b === holder ? 1 : (work[b].usagePct - work[a].usagePct)));
+  const taken = new Set<string>(); const out: any[] = new Array(work.length); const guesses: GuessInfo[] = new Array(work.length);
+  for (const i of order) {
+    const w = work[i]; const list = cands(w, new Set(taken));
+    const okItem = (it: string) => !it || ((!taken.has(toID(it))) && (i === holder || !stones.has(toID(it))));
+    let pick = list.find((c: any) => okItem(c.set.item));
+    let set: any = pick ? { ...pick.set } : list[0] ? { ...list[0].set, item: '' } : { species: w.sp, item: '', ability: (info[w.sp]?.abilities || [''])[0], nature: 'Serious', sp: { hp: 32, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 }, moves: w.legal.slice(0, 4) };
+    if ((set.moves || []).length < 4) { for (const m of defaultSet(w).moves) { if (set.moves.length >= 4) break; if (!set.moves.includes(m)) set.moves = [...set.moves, m]; } }
+    if (!set.item && !w.r.mega) {
+      const bs = info[w.sp]?.baseStats || {};
+      const prefs = (bs.hp ?? 80) >= 90 ? FALLBACK_ITEMS : ['Focus Sash', ...FALLBACK_ITEMS.filter((x) => x !== 'Focus Sash')];
+      const alt = prefs.find((x) => !taken.has(toID(x)));
+      if (alt) { set.item = alt; if (w.u) notes.push(`${w.sp}: its usual items are taken (Item Clause / one Mega), so it holds ${alt}.`); }
+    }
+    if (w.r.mega && w.r.mega.stone && toID(set.item) !== toID(w.r.mega.stone)) {
+      if (taken.has(toID(w.r.mega.stone))) notes.push(`${w.sp}: ${w.r.mega.stone} is already used.`);
+      else { set.item = w.r.mega.stone; notes.push(`${w.sp}: holds ${w.r.mega.stone} (you listed ${w.r.mega.forme}).`); }
+    }
+    if (pick && list[0] && pick !== list[0] && w.u && pick.set.item) notes.push(`${w.sp}: holds ${pick.set.item || 'no item'} instead of ${list[0].set.item} (Item Clause / one Mega).`);
+    if (set.item) taken.add(toID(set.item));
+    set.name = ''; set.level = 50; set.guessed = true;
+    out[i] = set;
+    guesses[i] = { species: w.sp, pct: pick && w.u ? Math.round(pick.weight * 1000) / 10 : 0, source: w.source };
+  }
+  return { sets: out, guesses, notes, errors: [] };
 }
 
 // ------------------------------------------------------------------ settings
@@ -220,9 +311,29 @@ export const api = {
   settings: () => wrap(getSettings),
   saveSettings: (s: Record<string, any>) => wrap(() => putSettings(s)),
 
-  parseTeam: (text: string, regulationId: string) => wrap<ParseResponse>(async () => {
+  parseTeam: (text: string, regulationId: string, opts: { fillDefaults?: boolean } = {}) => wrap<ParseResponse>(async () => {
     const reg = getRegulation(regulationId);
+    if (looksLikeSpeciesList(text)) {
+      const f = await fillFromSpecies(splitSpeciesList(text), reg);
+      const out: any = { sets: f.sets, parseErrors: f.errors, warnings: f.notes, regulationId: reg.id, guessed: true, guesses: f.guesses };
+      out.validation = f.sets.length && !f.errors.length ? await validate(reg.id, f.sets) : null;
+      out.valid = !f.errors.length && !!(out.validation && out.validation.valid);
+      return out as ParseResponse;
+    }
     const pr = parseTeam(text);
+    // Your own team: blank Nature/Ability lines are filled the way Pokémon Showdown does (neutral nature, first
+    // ability) instead of blocking the import. Opponent sets keep blanks so the belief model can infer them.
+    if (opts.fillDefaults && pr.sets.length) {
+      let info: Record<string, any> | null = null;
+      for (const [i, s] of pr.sets.entries()) {
+        if (!s.nature) { s.nature = 'Hardy'; pr.warnings.push(`Pokémon ${i + 1} (${s.species}): no Nature line, so it uses a neutral nature (Hardy).`); }
+        if (!s.ability) {
+          if (!info) { info = {}; for (const x of await sim().get('/dex/species', { reg: reg.id })) info[x.name.toLowerCase()] = x; }
+          const ab = info[String(s.species).toLowerCase()]?.abilities?.[0];
+          if (ab) { s.ability = ab; pr.warnings.push(`Pokémon ${i + 1} (${s.species}): no Ability line, so it uses ${ab}.`); }
+        }
+      }
+    }
     const out: any = { sets: pr.sets, parseErrors: pr.errors, warnings: pr.warnings, regulationId: reg.id };
     out.validation = pr.sets.length && !pr.errors.length ? await validate(reg.id, pr.sets) : null;
     out.valid = !pr.errors.length && !!(out.validation && out.validation.valid);
@@ -319,6 +430,11 @@ export const api = {
     const state = createState(reg, mine, opp, b.myBring, b.opponentBring, b.myLeads ?? null, b.opponentLeads ?? null, known);
     const insp = await stateInspect(state); // proves Showdown accepts it
     const s = battles.newSession(await nextId('battle'), { name: b.name || 'Battle', regulationId: reg.id, myTeamId: b.myTeamId ?? null, opponentTeamId: b.opponentTeamId ?? null, initialState: state });
+    // the opponent's whole team sheet (all 6), kept on the session (not in the state) so a Pokémon that wasn't in
+    // the assumed brought four can be swapped in later
+    (s as any).opponentRoster = opp.map((x: any, i: number) => ({ teamIndex: i, set: JSON.parse(JSON.stringify(x)), known: known ? known[i] : undefined }));
+    (s as any).myRoster = mine.map((x: any, i: number) => ({ teamIndex: i, set: JSON.parse(JSON.stringify(x)) }));
+    if (b.opponentBringKnown === false) (s as any).opponentBringUnknown = true;
     await battles.saveSession(s);
     return { ...(await detail(s)), opponentValidation: vo, inspect: insp };
   }),
@@ -411,7 +527,7 @@ export const api = {
   scenarioInspect: (state: BattleState) => wrap<Inspect>(() => sim().post('/state/inspect', { state, p2Sets: {} })),
   scenarioTurn: (body: any) => wrap<any>(() => {
     const keep: any = {};
-    for (const k of ['state', 'p1Key', 'p2Key', 'seed', 'p1Policy', 'p2Policy', 'p2Sets']) if (k in body) keep[k] = body[k];
+    for (const k of ['state', 'p1Key', 'p2Key', 'seed', 'p1Policy', 'p2Policy', 'p2Sets', 'p1Replacements', 'p2Replacements']) if (k in body) keep[k] = body[k];
     return sim().post('/simulate/turn', keep);
   }),
   scenarioBattle: (body: any) => wrap<any>(() => {
@@ -419,6 +535,39 @@ export const api = {
     for (const k of ['state', 'p1Key', 'p2Key', 'seed', 'p1Policy', 'p2Policy', 'p2Sets', 'maxTurns']) if (k in body) keep[k] = body[k];
     keep.recordLog = true;
     return sim().post('/simulate/battle', keep);
+  }),
+  /** Both full team sheets of a battle (all 6 each) and whether the opponent's brought four are only assumed. */
+  rosters: (id: number) => wrap<{ opponent: { teamIndex: number; set: PokemonSet; known?: any }[]; mine: { teamIndex: number; set: PokemonSet }[]; opponentBringUnknown: boolean }>(async () => {
+    const s: any = await battles.loadSession(id);
+    const st = battles.stateAt(s);
+    const fromState = (si: number) => st.sides[si].pokemon.map((m: any) => ({ teamIndex: m.teamIndex, set: m.set, known: m.known }));
+    return { opponent: s.opponentRoster || fromState(1), mine: s.myRoster || fromState(0), opponentBringUnknown: !!s.opponentBringUnknown };
+  }),
+  /** Who to send in for a fainted active Pokémon of yours: every bench option played out with real simulations. */
+  rankReplacements: (state: BattleState, opts: { n?: number; useBeliefs?: boolean; seed?: number } = {}) => wrap<{ options: ReplacementOption[]; rolloutsPerOption: number; elapsedMs: number; hypotheses: number; warnings: string[] }>(async () => {
+    if (!state) fail(400, 'state is required');
+    const req = await battles.analysisRequest(JSON.parse(JSON.stringify(state)), { hypothesisCount: 12, baseSeed: opts.seed ?? 1 }, sim(), opts.useBeliefs !== false);
+    const r = await sim().post('/simulate/replacements', { state: req.state, hypotheses: req.hypotheses, metaMoves: req.metaMoves, n: opts.n ?? 48, seed: opts.seed ?? Math.floor(Math.random() * 1e9) });
+    return { ...r, warnings: req.warnings };
+  }),
+  /** Team preview: which Pokémon to bring and lead, ranked by real simulated battles (rollouts on the analysis workers). */
+  teamPreview: (opts: { mySets: PokemonSet[]; oppSets: PokemonSet[]; regulationId?: string; mode?: PreviewMode; plan?: { lead: string[]; bring?: string[] }; signal?: AbortSignal; onProgress?: (done: number, planned: number) => void; seed?: number }) =>
+    wrap<TeamPreviewResult>(async () => {
+      const { runBatch, dispose } = makePoolRunBatch(analysisPool(), (body: any) => sim().post('/simulate/preview-batch', body));
+      try {
+        return await runTeamPreview({
+          mySets: opts.mySets, oppSets: opts.oppSets, regulationId: opts.regulationId, mode: opts.mode ?? 'quick', plan: opts.plan ?? null,
+          signal: opts.signal ?? null, seed: opts.seed, concurrency: Math.max(1, defaultWorkers()), runBatch,
+          onProgress: opts.onProgress ? (p: any) => opts.onProgress!(p.done, p.planned) : undefined,
+        });
+      } finally { dispose(); }
+    }),
+  /** One opponent set for a species typed in mid-battle (most-used legal set, marked as a guess). */
+  guessSet: (species: string, regulationId: string) => wrap<{ set: PokemonSet; note: string }>(async () => {
+    const r = await fillFromSpecies([species], getRegulation(regulationId));
+    if (r.errors.length || !r.sets.length) fail(400, r.errors.join(' ') || `Unknown Pokémon: ${species}`);
+    const g = r.guesses[0];
+    return { set: r.sets[0], note: g ? (g.pct > 0 ? `Guessed set (${g.pct}% of players run this)` : `Guessed set (${g.source})`) : 'Guessed set' };
   }),
   job: (id: string) => wrap<{ id: string; status: string; result: AnalysisResult | null; error: string | null; progress?: any; settings: any; completedSims: number; elapsedMs: number; createdAt: string; turnIndex: number | null }>(() => jobs.getJob(id)),
   /** Short on-device benchmark (opponent sets as entered, 16 rollouts per finalist, no case cards) used for time estimates. */

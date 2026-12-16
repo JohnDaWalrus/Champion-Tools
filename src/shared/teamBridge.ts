@@ -11,6 +11,8 @@ export interface SharedTeam {
   /** Showdown export text */
   showdown: string;
   from: 'optimizer' | 'coach';
+  /** The Optimizer's game plan leads / bring, as species names (when the team has a plan) */
+  plan?: { lead: string[]; bring?: string[] };
   sent: number;
 }
 

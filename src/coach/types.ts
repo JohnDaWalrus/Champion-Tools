@@ -4,7 +4,7 @@ export type SP = Record<StatId, number>;
 
 export interface PokemonSet {
   species: string; name?: string; item: string; ability: string; nature: string;
-  sp: SP; moves: string[]; gender?: string; shiny?: boolean; level?: number | null; teraType?: string | null;
+  sp: SP; moves: string[]; gender?: string; shiny?: boolean; level?: number | null; teraType?: string | null; guessed?: boolean;
 }
 
 export interface Known { moves: string[]; item: boolean; ability: boolean; spread?: boolean }
@@ -119,10 +119,12 @@ export interface DamageEntry {
   minPct: number; maxPct: number; minDamage?: number; maxDamage?: number; expectedPct?: number; defenderHp?: number;
   ohkoChance: { nonCrit: number; withCrit: number } | null; twoHitChance?: number | null; koLabel: string; calcKO?: string;
   crossCheck: 'match' | 'mismatch' | 'unavailable'; source: string; itemsAppliedByCoach?: string[]; warning?: string | null; effectiveness?: number; critRolls?: number[];
+  // only with detail: true
+  koText?: string; descText?: string; hpRange?: [number, number]; pctRange?: [string, string]; crit?: boolean; hits?: number;
 }
 
 export interface TeamRow { id: number; name: string; kind: string; regulationId: string; notes: string; sets: PokemonSet[]; updatedAt: string | null }
-export interface ParseResponse { sets: PokemonSet[]; parseErrors: string[]; warnings: string[]; validation: { valid: boolean; perSet: { errors: string[]; stats?: any; species?: string }[]; teamErrors: string[] } | null; valid: boolean; regulationId: string }
+export interface ParseResponse { sets: PokemonSet[]; parseErrors: string[]; warnings: string[]; validation: { valid: boolean; perSet: { errors: string[]; stats?: any; species?: string }[]; teamErrors: string[] } | null; valid: boolean; regulationId: string; guessed?: boolean; guesses?: { species: string; pct: number; source: string }[] }
 export interface SpeciesInfo { id: string; name: string; types: string[]; baseStats: SP; abilities: string[]; spriteId: string; megaFormes: any[] }
 export interface MoveInfo { id: string; name: string; type: string; category: string; basePower: number; accuracy: number | null; priority: number; pp: number; target: string; shortDesc: string }
 
@@ -130,4 +132,8 @@ export interface ReplayPreview {
   format: string; regulationId: string | null; regulationError: string | null; gametype: string;
   players: { p1: string; p2: string }; ratings?: Record<string, number | null>; teams: { p1: string[]; p2: string[] };
   teamSheets: { p1: boolean; p2: boolean }; turns: number; winner: string | null; replayId?: string; url?: string;
+}
+
+export interface ReplacementOption {
+  switchIn: number[]; slots: number[]; winRate: number | null; ci95: CI | null; completed: number; simulations: number; truncated: number; errors: number; error: string | null;
 }

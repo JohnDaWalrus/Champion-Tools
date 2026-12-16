@@ -148,7 +148,9 @@ describe('app shell', () => {
   it('renders navigation and the battle list under #/coach, nothing for other tabs', async () => {
     const { unmount } = render(<CoachApp active />);
     expect(screen.getByRole('navigation', { name: 'Battle Coach' })).toBeInTheDocument();
-    for (const l of ['Battle Assistant', 'Import Replay', 'Damage Calc', 'Team Builder', 'What-If', 'History', 'Settings']) expect(screen.getByRole('link', { name: l })).toBeInTheDocument();
+    for (const l of ['Battle', 'Live']) expect(screen.getByRole('link', { name: l })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /More tools/ }));
+    for (const l of ['Import Replay', 'Damage Calc', 'Team Builder', 'What-If', 'History', 'Settings']) expect(screen.getByRole('link', { name: l })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText(/No battles yet/)).toBeInTheDocument());
     await waitFor(() => expect(screen.getByText('simulator ready (in browser)')).toBeInTheDocument());
     unmount();

@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { api, ApiError } from '../api';
 import { installNodeSim, shutdownNodeSim, resetDb } from '../test/backendEnv';
+import { sim } from './simClient';
 
 const root = path.resolve(__dirname, '../../..');
 const spec = JSON.parse(fs.readFileSync(path.join(root, 'tools/coach/golden/api-steps.json'), 'utf8'));
@@ -51,8 +52,13 @@ const EXPECTED: Record<string, (p: string, a: any, b: any) => boolean> = {
 };
 describe('virtual backend matches the desktop backend (golden API transcript)', () => {
   const res: Record<string, any> = {};
-  beforeAll(async () => { await installNodeSim({ pool: false }); await resetDb(); }, 120000);
-  afterAll(async () => { await shutdownNodeSim(); });
+  // The desktop recording predates the Dec 2026 fix that maps Showdown Pokémon back to state indices by species
+  // (Showdown swaps positions on every switch, so the old position mapping mislabelled HP/faints after a switch).
+  // It also predates the fix that stops p2 answering the NEXT turn after p1's end-of-turn replacement (scenarioTurn
+  // then reported p2's next-turn move as its choice, or rejected a legal one). The transcript is compared with both old
+  // behaviours switched on; the fixes themselves are covered in replacement.test.ts.
+  beforeAll(async () => { await installNodeSim({ pool: false }); await resetDb(); await sim().post('/test/legacy-index', { on: true }); }, 120000);
+  afterAll(async () => { await sim().post('/test/legacy-index', { on: false }).catch(() => {}); await shutdownNodeSim(); });
   for (const step of spec.steps) {
     const g = golden.steps.find((s: any) => s.id === step.id);
     it(`${step.id} (${step.op})`, async () => {

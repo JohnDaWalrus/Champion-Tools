@@ -16,6 +16,8 @@ import { buildPlaystyle } from './lib/playstyle.js';
 import { loadDex, refreshData, resetData } from './lib/data.js';
 import { autofill as autofillTeam, swapIn } from './lib/autofill.js';
 import { validateTeam } from './lib/changes.js';
+import { teamFromSpeciesList } from './lib/speciesFill.js';
+import { looksLikeSpeciesList } from '../shared/speciesList';
 
 export class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const err = (status, msg) => new HttpError(status, msg);
@@ -424,6 +426,13 @@ export const backend = {
   async importText(text, formatId, name = 'Imported Team') {
     const dex = await needData();
     if (!(text || '').trim()) throw err(400, 'Paste a team in Showdown format first');
+    if (looksLikeSpeciesList(text)) {
+      const fmt = fmtOf(formatId);
+      try { await needUsage(fmt); } catch { /* falls back to M-C / basic sets below */ }
+      const r = teamFromSpeciesList(dex, text, fmt, name || 'Imported Team');
+      if (r.errors.length) throw err(400, r.errors.join(' '));
+      return { team: teamView(dex, r.team), warnings: r.warnings, guessed: r.guessed };
+    }
     let team;
     try { team = parseTeam(text, fmtOf(formatId), name || 'Imported Team'); } catch (e) { throw err(400, `Couldn't read that team: ${e.message || e}`); }
     const warnings = [];
