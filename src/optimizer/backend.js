@@ -5,6 +5,8 @@ import { TeamAnalyzer } from './lib/analysis.js';
 import { chooseOrder } from './lib/bring.js';
 import { BattlePool, Aborted } from './lib/battlePool.js';
 import { buildMetaTeams, clearMetaCache } from './lib/meta.js';
+import { buildGauntlet, stratifiedBattery, tierRates, VARIETY } from './lib/gauntlet.js';
+import { PyRandom } from './lib/pyrandom.js';
 import { DEFAULT_FORMAT, FORMATS, NATURES, canonicalFormat, isDoubles, pyRound, toId, deepCopy, nowSec, sortBy } from './lib/util.js';
 import { spriteUrl, teamView, monsView } from './lib/dex.js';
 import { exportTeam, normalizeTeam, parseTeam } from './lib/showdownText.js';
@@ -14,7 +16,8 @@ import { listChanges, applyChanges } from './lib/changes.js';
 import { parsePlan, validatePlan, battlePlan, orderRequirements, planStats } from './lib/gameplan.js';
 import { buildPlaystyle } from './lib/playstyle.js';
 import { loadDex, refreshData, resetData } from './lib/data.js';
-import { autofill as autofillTeam, swapIn } from './lib/autofill.js';
+import { autofill as autofillTeam, autofillLegacy, swapIn, swapInLegacy } from './lib/autofill.js';
+import { synergyModel } from './lib/synergy.js';
 import { validateTeam } from './lib/changes.js';
 import { teamFromSpeciesList } from './lib/speciesFill.js';
 import { looksLikeSpeciesList } from '../shared/speciesList';
@@ -132,7 +135,7 @@ class Job {
   view() {
     const r = this.req;
     return { id: this.id, status: this.status, error: this.error, created_at: this.created_at, team_name: r.team.name, format_id: r.team.format_id,
-      settings: { generations: r.generations, population_size: r.population_size, battles_per_eval: r.battles_per_eval, ai_plays_like_me: r.ai_plays_like_me, opponents_like_me: r.opponents_like_me },
+      settings: { generations: r.generations, population_size: r.population_size, battles_per_eval: r.battles_per_eval, ai_plays_like_me: r.ai_plays_like_me, opponents_like_me: r.opponents_like_me, niche: r.niche || 0, variety: r.variety || 'meta' },
       progress: this.progress, result: this.result };
   }
 }
@@ -146,7 +149,7 @@ export function summarize(result) {
     original_sprites: result.original_team.map((m) => ({ species: m.species, sprite: spriteUrl(m.species) })),
     generations_run: result.generations_run ?? null, changes: (result.slot_changes || []).filter((c) => c.changed).length,
     game_plan: !!result.game_plan, plan_executed_pct: ((result.plan_stats || {}).after || {}).executed_pct ?? null,
-    partial: !!result.partial };
+    partial: !!result.partial, niche: (result.settings || {}).niche || result.niche || 0, variety: (result.settings || {}).variety || result.variety || null };
 }
 
 async function runJob(job, rules) {
@@ -174,7 +177,7 @@ async function runJob(job, rules) {
       settings: job.view().settings, game_plan: plan, star: req.star };
     const evo = new Evolution({ dex, pool: getPool(), fmt: req.team.format_id, original, rules, star: req.star, generations: req.generations,
       population_size: req.population_size, battles_per_eval: req.battles_per_eval, elite_count: req.elite_count, seed: req.seed,
-      gate: job.gate, stopRequested: () => job.stopFlag, report, onTeam: hooks.onTeam || null, style_mine: styleMine, style_opp: styleOpp, game_plan: plan,
+      gate: job.gate, stopRequested: () => job.stopFlag, report, onTeam: hooks.onTeam || null, style_mine: styleMine, style_opp: styleOpp, game_plan: plan, species_picker: req.species_picker || 'usage', niche: req.niche || 0, variety: req.variety || 'meta', tier_check: 2, set_sanity: req.set_sanity !== false,
       onGeneration: async (cp) => {
         try {
           await db.put(C.checkpoint, job.id, { ...checkpointBase, generation: cp.generation, best_team: cp.best_team, history: cp.history, log: cp.log,
@@ -290,43 +293,57 @@ class PlaySession {
 }
 
 // ------------------------------------------------------------------ versus (routes._versus)
-async function versus(dex, fmt, teams, n, styleMine = null, styleOpp = null, plan = null, onProgress = null) {
-  const meta = buildMetaTeams(dex, fmt);
+async function versus(dex, fmt, teams, n, styleMine = null, styleOpp = null, plan = null, onProgress = null, variety = null) {
+  variety = variety || S.variety || 'meta';
+  const metaOnly = variety === 'meta';
+  const g = buildGauntlet(dex, fmt, { variety, seed: 2026 });
+  const meta = g.teams;
   if (!meta.length) throw err(503, "There's no ladder usage for this format, so there are no meta teams to play.");
+  // the battle list: Meta only = n per meta team (as before); otherwise the same total spread over the tiers by the mix,
+  // identical (shared seeds) for every team so comparisons are fair
+  let battery;
+  if (metaOnly) { battery = []; meta.forEach((_, i) => { for (let k = 0; k < n; k++) battery.push([i, 7919 * (k + 1) + i, k === 0]); }); }
+  else {
+    const nb = n * buildMetaTeams(dex, fmt).length;
+    const seen = new Set();
+    battery = stratifiedBattery(g, nb, new PyRandom(7919)).map(([i, sd]) => { const first = !seen.has(i); seen.add(i); return [i, sd, first]; });
+  }
   const specs = []; const owners = [];
   const plans = teams.map((team) => (plan && ((plan.rules || []).length || (plan.leads || []).length) ? validatePlan(dex, team, plan, fmt) : null));
   teams.forEach((team, ti) => {
     const bp = plans[ti] ? battlePlan(plans[ti], dex) : null;
     const preq = plans[ti] ? orderRequirements(plans[ti], team, dex) : null;
-    meta.forEach((mt, i) => {
-      for (let k = 0; k < n; k++) {
-        const seed = 7919 * (k + 1) + i; const variant = seed % 5;
-        const spec = { a: team, b: mt.pokemon, format: fmt, seed, orderA: chooseOrder(dex, team, mt.pokemon, fmt, null, variant, (styleMine || {}).bring_prefs || null, preq),
-          orderB: chooseOrder(dex, mt.pokemon, team, fmt, null, variant), log: k === 0 };
-        if (styleMine) spec.styleA = styleMine.policy;
-        if (styleOpp) spec.styleB = styleOpp.policy;
-        if (bp) spec.planA = bp;
-        specs.push(spec); owners.push([ti, i]);
-      }
-    });
+    for (const [i, seed, log] of battery) {
+      const mt = meta[i]; const variant = seed % 5;
+      const spec = { a: team, b: mt.pokemon, format: fmt, seed, orderA: chooseOrder(dex, team, mt.pokemon, fmt, null, variant, (styleMine || {}).bring_prefs || null, preq),
+        orderB: chooseOrder(dex, mt.pokemon, team, fmt, null, variant), log };
+      if (styleMine) spec.styleA = styleMine.policy;
+      if (styleOpp) spec.styleB = styleOpp.policy;
+      if (bp) spec.planA = bp;
+      specs.push(spec); owners.push([ti, i]);
+    }
   });
   const results = await getPool().run(specs, null, onProgress);
   return teams.map((team, ti) => {
-    const rows = []; let totalW = 0; let totalN = 0; const allR = [];
+    const rows = []; let totalW = 0; let totalN = 0; const allR = []; const tierRows = [];
     meta.forEach((mt, i) => {
       const idx = owners.map((o, j) => (o[0] === ti && o[1] === i ? j : -1)).filter((j) => j >= 0);
+      if (!idx.length) return;
       const rs = idx.map((j) => results[j]);
       const ok = rs.filter((r) => !r.error);
       allR.push(...ok);
       const w = ok.reduce((a, r) => a + (r.winner === 1 ? 1.0 : r.winner === 0 ? 0.5 : 0.0), 0);
+      for (const r of ok) tierRows.push({ teamIdx: i, points: r.winner === 1 ? 1.0 : r.winner === 0 ? 0.5 : 0.0 });
       totalW += w; totalN += ok.length;
       const sj = idx.find((j) => specs[j].log); const sample = sj !== undefined ? results[sj] : {};
-      rows.push({ name: mt.name, source: mt.source ?? null, pokemon: mt.pokemon.map((m) => ({ species: m.species, sprite: spriteUrl(m.species) })),
+      rows.push({ name: mt.name, tier: mt.tier, source: mt.source ?? null, pokemon: mt.pokemon.map((m) => ({ species: m.species, sprite: spriteUrl(m.species) })),
         games: ok.length, win_rate: ok.length ? pyRound(100 * w / ok.length, 1) : null, errors: rs.length - ok.length,
         bring: bringSummary(rs, idx.map((j) => specs[j].orderA), idx.map((j) => specs[j].orderB), team, mt.pokemon, fmt),
         sample: { won: sample.winner === 1, turns: sample.turns ?? null, log: sample.log || [], error: sample.error ?? null } });
     });
-    return { win_rate: totalN ? pyRound(100 * totalW / totalN, 1) : null, games: totalN, matchups: rows, support_usage: supportUsage(allR),
+    const tr = tierRates(g, tierRows);
+    return { win_rate: metaOnly ? (totalN ? pyRound(100 * totalW / totalN, 1) : null) : tr.weighted, games: totalN, matchups: rows, support_usage: supportUsage(allR),
+      variety: g.variety, per_tier: tr.tiers, worst: rows.filter((r) => r.games >= 2).sort((a, b) => a.win_rate - b.win_rate).slice(0, 5).map((r) => ({ name: r.name, tier: r.tier, win_rate: r.win_rate, games: r.games })),
       plan_stats: plans[ti] ? planStats(allR, plans[ti]) : null };
   });
 }
@@ -419,10 +436,14 @@ export const backend = {
     });
     return { results, source: dex.usageSource(fmt) };
   },
-  async metaTeams(formatId = DEFAULT_FORMAT) {
+  async metaTeams(formatId = DEFAULT_FORMAT, variety = null) {
     const fmt = fmtOf(formatId); const dex = await needUsage(fmt);
-    return { teams: buildMetaTeams(dex, fmt).map((t) => ({ name: t.name, source: t.source ?? null, pokemon: t.pokemon.map((m) => ({ ...m, sprite: spriteUrl(m.species) })) })), source: dex.usageSource(fmt) };
+    const g = buildGauntlet(dex, fmt, { variety: variety || S.variety || 'meta', seed: 2026 });
+    return { teams: g.teams.map((t) => ({ name: t.name, tier: t.tier, source: t.source ?? null, pokemon: t.pokemon.map((m) => ({ ...m, sprite: spriteUrl(m.species) })) })), source: dex.usageSource(fmt),
+      variety: g.variety, label: g.label, tiers: g.tiers };
   },
+  /** Opponent variety for re-tests / auto-fill checks / the Meta tab ('meta' | 'balanced' | 'wild'). */
+  async setVariety(variety) { S.variety = VARIETY[variety] ? variety : 'meta'; return { variety: S.variety, options: Object.entries(VARIETY).map(([k, v]) => ({ id: k, label: v.label, mix: v.mix })) }; },
   async importText(text, formatId, name = 'Imported Team') {
     const dex = await needData();
     if (!(text || '').trim()) throw err(400, 'Paste a team in Showdown format first');
@@ -450,24 +471,153 @@ export const backend = {
     return { team: teamView(dex, team), warnings };
   },
   async exportText(team) { return { text: exportTeam(team422(team)) }; },
-  // Teams with 1–5 Pokémon: fill the empty slots with teammates that fit (Reg M-D teammate data, plan, type/role gaps)
-  async autofill(team, formatId, skip = []) {
+  // Teams with 1–5 Pokémon: fill the empty slots with the Pokémon that fit the team best (lib/synergy.js: weaknesses,
+  // meta threats, roles, support synergy, game plan; usage only a tie-breaker). Instant; autofillTest() then checks the
+  // picks in real battles.
+  async autofill(team, formatId, skip = [], niche = 0) {
     const fmt = fmtOf(formatId || team.format_id); const dex = await needUsage(fmt);
     const t = team422(team);
     const keepAuto = (team.pokemon || []).map((m) => !!m.auto);
     const n = t.pokemon.length;
     if (n < 1 || n > 5) return { team: teamView(dex, t), added: [], errors: validateTeam(dex, fmt, t.pokemon) };
-    const r = autofillTeam(dex, t.pokemon.map((m, i) => ({ ...m, ...(keepAuto[i] ? { auto: true } : {}) })), fmt, team.game_plan || null, { skip });
+    // Niche picks Off (default): the original ladder-pairing auto-fill. John chose it on Dec 16, 2026 after the fit-based
+    // picks tied it (+2.3 meta / -3.6 all-tier over 5 cores). Niche Some/Lots uses the fit-based picks (lib/synergy.js).
+    const members = t.pokemon.map((m, i) => ({ ...m, ...(keepAuto[i] ? { auto: true } : {}) }));
+    const r = (Number(niche) || 0) > 0
+      ? autofillTeam(dex, members, fmt, team.game_plan || null, { skip, niche: Number(niche) || 0 })
+      : (() => { const l = autofillLegacy(dex, members, fmt, team.game_plan || null, { skip }); l.added.forEach((a) => { a.legacy = true; }); return l; })();
     const view = teamView(dex, { ...t, pokemon: r.team });
     view.pokemon.forEach((m, i) => { if (r.team[i].auto) m.auto = true; });
-    return { team: view, added: r.added.map((a) => ({ ...a, alternatives: a.alternatives.map(({ set, ...x }) => x) })), needs: r.needs, errors: validateTeam(dex, fmt, r.team) };
+    return { team: view, added: r.added.map(({ parts, ...a }) => ({ ...a, parts: (parts || []).slice(0, 6) })), needs: r.needs, errors: validateTeam(dex, fmt, r.team) };
   },
-  async autofillSwap(team, formatId, slot, species) {
+  /**
+   * Battle-check auto-filled picks: for each added slot (in order), the pick and its top alternatives are each played
+   * against every meta team on the same seeds; the best win rate keeps the slot (the pick stays unless another option
+   * wins by 3+ points; the old ladder-pairing pick is tested too). quick: 2 alternatives × 16 battles, else 3 × 24. Progress: autofillProgress().
+   */
+  async autofillTest(team, formatId, added, quick = false, niche = 0) {
+    niche = Number(niche) || 0;
+    const fmt = fmtOf(formatId || team.format_id); const dex = await needUsage(fmt);
+    const t = team422(team);
+    let mons = t.pokemon.map(monFromSet);
+    const nMeta = Math.max(1, buildMetaTeams(dex, fmt).length);
+    const per = quick ? 2 : 3; const nAlt = quick ? 2 : 3;
+    const slots = (added || []).map((a) => ({ a, slot: mons.findIndex((m) => m.species === a.species) })).filter((x) => x.slot >= 0);
+    // round 2: the two best options of round 1 play 3x the battles (the first third is cached), so the pick isn't
+    // decided by 24 noisy battles
+    const refine = quick ? 0 : 2; const perRefined = per * 3;
+    const total = slots.reduce((acc, x) => acc + (2 + Math.min(nAlt, (x.a.alternatives || []).length) + (niche >= 2 ? 2 : 0)) * per * nMeta + (refine + (niche > 0 && refine ? 2 : 0)) * (perRefined - per) * nMeta, 0);
+    S.fillProgress = { done: 0, total, running: true, started: nowSec() };
+    const t0 = performance.now();
+    const plan = t.game_plan && ((t.game_plan.rules || []).length || (t.game_plan.leads || []).length) ? t.game_plan : null;
+    const out = [];
+    // the old "what ladder players pair with your Pokémon" picks also get tested, so the battle check can only keep or beat them
+    const addedSlots = new Set(slots.map((x) => x.slot));
+    let pairing = [];
+    let pairingSets = [];
+    try { const keep = mons.filter((_, i) => !addedSlots.has(i)); pairingSets = autofillLegacy(dex, keep, fmt, plan, { size: keep.length + slots.length }).team.slice(keep.length); pairing = pairingSets.map((m) => m.species); } catch { /* no usage data */ }
+    try {
+      for (const [si, { a, slot }] of slots.entries()) {
+        const opts = [{ key: a.key || a.species, species: a.species, why: a.why, score: a.score, niche: a.niche, usage: a.usage, team: mons }];
+        let altList = (a.alternatives || []).slice(0, nAlt);
+        // niche on: make sure at least one niche option and one popular option get tested
+        if (niche > 0) {
+          const all = a.alternatives || [];
+          for (const want of [true, false]) {
+            if (opts[0].niche === want || altList.some((x) => !!x.niche === want)) continue;
+            const nx = all.find((x) => !!x.niche === want);
+            if (nx) altList = [...altList.slice(0, nAlt - 1), nx];
+          }
+        }
+        for (const alt of altList) {
+          try { const r = swapIn(dex, mons, fmt, slot, alt.key || alt.species, plan); opts.push({ ...alt, species: r.mon.species, team: r.team }); } catch { /* can't join any more */ }
+        }
+        const pair = pairing[si];
+        if (pair && !opts.some((o) => dex.baseSpecies(o.species) === dex.baseSpecies(pair)) && !mons.some((m, i) => i !== slot && dex.baseSpecies(m.species) === dex.baseSpecies(pair))) {
+          try { const r = swapIn(dex, mons, fmt, slot, pair, plan); opts.push({ key: pair, species: r.mon.species, why: ['often paired with your Pokémon on the ladder'], score: null, niche: false, usage: Number(dex.usageEntry(pair, fmt).usage_pct || 0), team: r.team, pairing: true }); } catch { /* */ }
+        }
+        // niche Lots: also try each niche option with a set built from its moves and stats, so it gets a fair chance
+        if (niche >= 2) {
+          const model = synergyModel(dex, fmt);
+          for (const o of [...opts]) {
+            if (!o.niche) continue;
+            const base = dex.isMega(o.key) ? dex.baseSpecies(o.key) : o.species;
+            const rs = model.roleSet(base);
+            if (dex.isMega(o.key)) rs.item = dex.megaStoneFor(o.key);
+            if (JSON.stringify(rs.moves) === JSON.stringify(o.team[slot].moves)) continue;
+            try { const r = swapIn(dex, mons, fmt, slot, o.key, plan, { set: rs }); opts.push({ ...o, team: r.team, variant: 'set built from its moves and stats' }); } catch { /* */ }
+          }
+        }
+        const res = await versus(dex, fmt, opts.map((o) => o.team), per, null, null, plan, (k) => { S.fillProgress.done += k; });
+        opts.forEach((o, i) => { o.win_rate = res[i].win_rate; o.games = res[i].games; });
+        let best = opts[0];
+        if (refine && opts.length > 1) {
+          const ranked = [...opts].sort((x, y) => (y.win_rate ?? -1) - (x.win_rate ?? -1));
+          const top = ranked.slice(0, refine);
+          // niche on: the best niche and best popular options are refined too, so the niche note compares like with like
+          if (niche > 0) for (const want of [true, false]) { const o = ranked.find((x) => !!x.niche === want); if (o && !top.includes(o)) top.push(o); }
+          for (let i = 0; i < top.length; i += 4) {
+            const part = top.slice(i, i + 4);
+            const res2 = await versus(dex, fmt, part.map((o) => o.team), perRefined, null, null, plan, (k) => { S.fillProgress.done += k; });
+            part.forEach((o, j) => { o.win_rate = res2[j].win_rate; o.games = res2[j].games; o.refined = true; });
+          }
+          best = top.slice(0, refine).reduce((b, o) => ((o.win_rate ?? -1) > (b.win_rate ?? -1) ? o : b));
+        } else for (const o of opts.slice(1)) if ((o.win_rate ?? -1) >= (best === opts[0] ? (opts[0].win_rate ?? 0) + 3 : (best.win_rate ?? 0) + 0.01)) best = o;
+        mons = best.team.map((m) => ({ ...m }));
+        const others = opts.filter((o) => o !== best);
+        const reasonWhy = (best.why || []).join('; ') || 'best overall fit for your team';
+        // honest niche report: the niche option vs the best popular option, same battles
+        let niche_note = null;
+        const bestNiche = opts.filter((o) => o.niche).sort((x, y) => (y.win_rate ?? -1) - (x.win_rate ?? -1))[0];
+        const bestMeta = opts.filter((o) => !o.niche).sort((x, y) => (y.win_rate ?? -1) - (x.win_rate ?? -1))[0];
+        if (bestNiche && bestNiche.win_rate != null) {
+          const d = bestMeta && bestMeta.win_rate != null ? Math.round((bestNiche.win_rate - bestMeta.win_rate) * 10) / 10 : null;
+          niche_note = `Niche pick: ${bestNiche.species} (${bestNiche.usage ?? 0}% usage)${bestNiche.variant ? `, ${bestNiche.variant}` : ''} — ${bestNiche.win_rate}% vs meta` +
+            (d === null ? '' : d >= 0 ? `, ${d} pts above the best popular option (${bestMeta.species} ${bestMeta.win_rate}%)` : `, ${-d} pts below the best popular option (${bestMeta.species} ${bestMeta.win_rate}%)`) +
+            (best === bestNiche ? '' : ' — not kept');
+        }
+        if (best.variant) mons[slot] = { ...best.team[slot] };
+        out.push({ ...a, slot, species: best.species, key: best.key, why: [...(best.why || []), ...(best.variant ? [best.variant] : [])], score: best.score,
+          niche: !!best.niche, usage: best.usage ?? null, niche_note,
+          win_rate: best.win_rate, games: best.games, tested: true, replaced: best !== opts[0] && best.species !== a.species ? a.species : null,
+          reason: `Added ${best.species} (won ${best.win_rate}% of ${best.games} test battles vs the meta): ${reasonWhy}`,
+          alternatives: [...others.filter((o) => !o.variant).map(({ team: _t, ...o }) => o), ...(a.alternatives || []).filter((x) => !opts.some((o) => o.species === x.species))] });
+      }
+      // final whole-team check: the battle-checked team vs the old "ladder pairings" fill as a whole team, same battles;
+      // the old fill is kept if it wins, so the check can only keep or beat it
+      if (refine && pairing.length >= slots.length && slots.length > 1) {
+        // exactly the old auto-fill's team (its sets too), in the auto-filled slots
+        const legacy = t.pokemon.map(monFromSet); let ok = pairingSets.length >= slots.length;
+        if (ok) slots.forEach(({ slot }, si) => { legacy[slot] = { ...pairingSets[si] }; });
+        if (ok && validateTeam(dex, fmt, legacy).length) ok = false;
+        if (ok && legacy.some((m, i) => m.species !== mons[i].species)) {
+          S.fillProgress.total += 2 * perRefined * nMeta;
+          const res3 = await versus(dex, fmt, [mons, legacy], perRefined, null, null, plan, (k) => { S.fillProgress.done += k; });
+          if ((res3[1].win_rate ?? -1) > (res3[0].win_rate ?? -1)) {
+            mons = legacy.map((m) => ({ ...m }));
+            for (const o of out) {
+              const sp = mons[o.slot].species;
+              if (sp === o.species) continue;
+              o.alternatives = [{ species: o.species, key: o.key, why: o.why, win_rate: o.win_rate, games: o.games }, ...(o.alternatives || []).filter((x) => x.species !== sp)];
+              Object.assign(o, { species: sp, key: sp, why: ['often paired with your Pokémon on the ladder'], score: null, niche: false, usage: Number(dex.usageEntry(sp, fmt).usage_pct || 0),
+                win_rate: res3[1].win_rate, games: res3[1].games, reason: `Added ${sp}: as a whole team the ladder pairings won ${res3[1].win_rate}% vs ${res3[0].win_rate}% for the fit picks in ${res3[1].games} test battles` });
+            }
+          }
+        }
+      }
+    } finally { S.fillProgress = { ...S.fillProgress, running: false }; }
+    const auto = new Set(out.map((x) => x.slot));
+    const view = teamView(dex, { ...t, pokemon: mons.map(monToSet) });
+    view.pokemon.forEach((m, i) => { if (auto.has(i) || (team.pokemon[i] || {}).auto) m.auto = true; });
+    return { team: view, added: out, seconds: Math.round((performance.now() - t0) / 100) / 10, battles: S.fillProgress.done, errors: validateTeam(dex, fmt, mons) };
+  },
+  async autofillProgress() { return S.fillProgress || { done: 0, total: 0, running: false }; },
+  async autofillSwap(team, formatId, slot, species, niche = 0) {
     const fmt = fmtOf(formatId || team.format_id); const dex = await needUsage(fmt);
     const t = team422(team);
     const auto = (team.pokemon || []).map((m) => !!m.auto);
     let r;
-    try { r = swapIn(dex, t.pokemon, fmt, slot, species, team.game_plan || null); } catch (e) { throw err(400, e.message); }
+    try { r = (Number(niche) || 0) > 0 ? swapIn(dex, t.pokemon, fmt, slot, species, team.game_plan || null) : swapInLegacy(dex, t.pokemon, fmt, slot, species, team.game_plan || null); } catch (e) { throw err(400, e.message); }
     const view = teamView(dex, { ...t, pokemon: r.team });
     view.pokemon.forEach((m, i) => { if (auto[i] || i === slot) m.auto = true; });
     return { team: view, errors: validateTeam(dex, fmt, r.team) };
@@ -535,7 +685,7 @@ export const backend = {
     let opp; let oppName;
     if (opponent && (opponent.pokemon || []).length) { const o = team422(opponent); opp = o.pokemon.map(monFromSet); oppName = o.name || 'Custom team'; }
     else {
-      const meta = buildMetaTeams(dex, fmt);
+      const meta = buildGauntlet(dex, fmt, { variety: S.variety || 'meta', seed: 2026 }).teams;
       if (!meta.length) throw err(503, 'No meta teams for this format.');
       const i = metaIndex ?? 0;
       if (!(i >= 0 && i < meta.length)) throw err(400, 'Unknown meta team');

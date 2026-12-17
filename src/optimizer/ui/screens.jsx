@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
+import { natureImpact, natureWithEffect } from '../lib/natureInfo.js';
 import { api, fmtDate, fmtDuration, pct } from './api.js';
 import { Button, Card, Empty, ErrorBox, Modal, Spinner, Sparkline, Sprite, StarIcon, TeamSprites } from './ui.jsx';
 import { BringSummary, ChangeReview, SupportUsage } from './round4.jsx';
 import { PlanStats } from './gameplan.jsx';
+import { TierRates } from './autofill.jsx';
 import { backgroundNote } from '../../shared/background';
 
 // ---------------------------------------------------------------- home
@@ -76,7 +78,7 @@ export function PastCard({ run, onOpen, onDelete }) {
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="font-bold text-lav-950 truncate">Team of {run.sprites?.[0]?.species || run.team_name}</div>
-          <div className="text-xs text-lav-600">{fmtDate(run.created_at)}{run.status === 'stopped' ? ' · stopped early' : run.status === 'interrupted' ? ` · interrupted at generation ${run.generations_run} (page closed)` : ''} · {run.changes} change{run.changes === 1 ? '' : 's'}{run.game_plan ? ` · game plan${run.plan_executed_pct != null ? ` (${run.plan_executed_pct}% executed)` : ''}` : ''}</div>
+          <div className="text-xs text-lav-600">{fmtDate(run.created_at)}{run.status === 'stopped' ? ' · stopped early' : run.status === 'interrupted' ? ` · interrupted at generation ${run.generations_run} (page closed)` : ''} · {run.changes} change{run.changes === 1 ? '' : 's'}{run.game_plan ? ` · game plan${run.plan_executed_pct != null ? ` (${run.plan_executed_pct}% executed)` : ''}` : ''}{run.niche ? ` · niche picks: ${run.niche >= 2 ? 'Lots' : 'Some'}` : ''}{run.variety ? ` · opponents: ${({ meta: 'meta only', balanced: 'balanced', wild: 'wild' })[run.variety] || run.variety}` : ''}</div>
         </div>
         <span className={`shrink-0 rounded-full px-2.5 py-1 text-sm font-extrabold ${gain >= 0 ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'}`}>
           {gain >= 0 ? '+' : ''}{gain.toFixed(1)} pts
@@ -267,10 +269,18 @@ export function ResultView({ result, onApply, onBack, onCopy, onUseMix, onCopyTe
           {onCopy && <Button kind="white" onClick={() => onCopy(result)}>Copy for Showdown</Button>}
           {onSendCoach && <Button kind="white" onClick={() => onSendCoach(result)} data-testid="send-coach-evolved">Send to Coach</Button>}
         </div>
+        {result.niche_report && (
+          <div className="mt-3 rounded-2xl bg-amber-50 border border-amber-200 p-3 text-sm text-amber-900" data-testid="niche-report">
+            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800 mr-2">Niche picks {(result.settings?.niche ?? result.niche) >= 2 ? 'Lots' : 'Some'}</span>
+            {result.niche_report.text}
+          </div>
+        )}
         {gain < 0 && <div className="mt-3 text-sm text-rose-600">The evolved team did worse on the fair test, so keeping your original is the better call. Try more generations or fewer limits.</div>}
       </div>
 
+      {(result.per_tier || []).length > 0 && <TierRates tiers={result.per_tier} worst={result.worst_matchups} testid="result-tiers" />}
       <Card title="What changed">
+        {result.set_checks && !(result.slot_changes || []).some((c) => (c.warnings || []).length) && <div className="text-xs text-lav-600 mb-2" data-testid="set-checks">Set checks: {result.set_checks.sets_repaired.toLocaleString()} nonsense sets were repaired during evolution (e.g. Choice items with status moves, two moves doing the same job, wrong nature). Nothing in the final team breaks those rules{(result.set_checks.locked_warnings || []).length ? ' except your locked choices' : ''}.</div>}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {(result.slot_changes || []).map((c, i) => <ChangeCard key={i} c={c} after={after[i]} star={result.star === i} />)}
         </div>
@@ -338,10 +348,11 @@ export function ResultView({ result, onApply, onBack, onCopy, onUseMix, onCopyTe
   );
 }
 
-function ChangeCard({ c, after, star }) {
+export function ChangeCard({ c, after, star }) {
   const rows = [];
   if (c.species_changed) rows.push(['Pokémon', c.from, c.to]);
-  ['item', 'ability', 'nature'].forEach((k) => c[k] && rows.push([k[0].toUpperCase() + k.slice(1), c[k][0] || 'none', c[k][1] || 'none']));
+  ['item', 'ability'].forEach((k) => c[k] && rows.push([k[0].toUpperCase() + k.slice(1), c[k][0] || 'none', c[k][1] || 'none']));
+  if (c.nature) rows.push(['Nature', natureWithEffect(c.nature[0]), natureWithEffect(c.nature[1]), c.nature[0] && c.nature[1] && !c.species_changed ? natureImpact(c.nature[0], c.nature[1]) : '']);
   if (c.sp) rows.push(['Stat Points', c.sp[0], c.sp[1]]);
   return (
     <div className={`rounded-2xl p-3 ${c.changed ? 'bg-fuchsia-50/60 border border-fuchsia-100' : 'bg-lav-50'}`}>
@@ -354,7 +365,7 @@ function ChangeCard({ c, after, star }) {
       </div>
       {rows.length > 0 && (
         <div className="mt-2 space-y-0.5 text-xs">
-          {rows.map(([k, a, b]) => <div key={k}><span className="text-lav-500">{k}:</span> <s className="text-lav-400">{a}</s> → <b className="text-lav-950">{b}</b></div>)}
+          {rows.map(([k, a, b, note]) => <div key={k} data-testid={k === 'Nature' ? 'nature-effect' : undefined}><span className="text-lav-500">{k}:</span> {k === 'Nature' ? <span className="text-lav-500">{a}</span> : <s className="text-lav-400">{a}</s>} → <b className="text-lav-950">{b}</b>{note ? <span className="text-lav-600"> — {note}</span> : null}</div>)}
         </div>
       )}
       {c.moves && (
@@ -362,6 +373,12 @@ function ChangeCard({ c, after, star }) {
           {c.moves.added.map((m) => <span key={m} className="inline-block mr-1 mb-1 rounded-full bg-emerald-100 text-emerald-700 px-2">+ {m}</span>)}
           {c.moves.removed.map((m) => <span key={m} className="inline-block mr-1 mb-1 rounded-full bg-rose-100 text-rose-600 px-2">− {m}</span>)}
         </div>
+      )}
+      {(c.repaired || []).length > 0 && (
+        <div className="mt-1 text-[11px] text-emerald-700" data-testid="repaired">Fixed a nonsense combo: {c.repaired.join('; ')}</div>
+      )}
+      {(c.warnings || []).length > 0 && (
+        <div className="mt-1 text-[11px] text-amber-700" data-testid="set-warning">Check: {c.warnings.join('; ')} (your locked choice, kept)</div>
       )}
       {c.species_changed && after && (
         <div className="mt-2 text-xs text-lav-700">{after.item || 'No item'} · {after.ability} · {after.nature} · {(after.moves || []).join(', ')}</div>

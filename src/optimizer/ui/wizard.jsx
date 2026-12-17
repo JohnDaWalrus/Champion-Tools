@@ -5,6 +5,7 @@ import {
   BackIcon, Button, Check, Chip, ErrorBox, ItemIcon, LockIcon, MovePill, MultiSelect, NatureText, Spinner, Sprite, StarIcon,
 } from './ui.jsx';
 import { GamePlanEditor, PlanLocks, planLockedSpecies } from './gameplan.jsx';
+import { HowPicked, NichePicker, VarietyPicker } from './autofill.jsx';
 
 const STEP_TEXT = {
   plan: { q: 'How do you play this team?', hint: 'Describe your game plan in plain English. The AI plays your side that way in every battle.',
@@ -208,6 +209,10 @@ export function Step3({ team, rules, setRules, onBack, onNext, formatId, initial
   const limited = rules.some((r) => r.options.species.length || r.options.item.length || r.options.ability.length || r.options.nature.length || r.options.moves.some((m) => m.length));
   return (
     <StepFrame step={3} onBack={onBack} actions={<Button onClick={onNext}>{limited ? 'Next step' : 'Skip'}</Button>}>
+      <div className="mb-3 rounded-2xl bg-white p-3 text-sm text-lav-700" data-testid="evo-how">
+        In the evolution, real battles decide which teams survive, so a Pokémon only stays if it actually wins more for your team. New Pokémon are suggested mostly from the ones players use (in our tests this evolved stronger teams than suggesting by fit); turn on Niche picks to suggest by fit to your team instead.
+        <HowPicked testid="evo-how-picked" evolution />
+      </div>
       <ErrorBox error={error} onRetry={load} />
       {!opts && !error && <div className="flex items-center gap-2 text-lav-700"><Spinner /> Loading the options…</div>}
       {opts && (
@@ -249,7 +254,7 @@ export function Step4({ team, star, setStar, onBack, onNext }) {
 }
 
 // ---------------------------------------------------------------- step 5
-export const SETTINGS_DEFAULT = { generations: 100, population_size: 40, battles_per_eval: 20, ai_plays_like_me: false, opponents_like_me: false };
+export const SETTINGS_DEFAULT = { generations: 100, population_size: 40, battles_per_eval: 20, ai_plays_like_me: false, opponents_like_me: false, variety: 'meta', niche: 0 };
 
 export function summarizeRules(team, rules, star) {
   const out = [];
@@ -326,6 +331,8 @@ export function Step5({ team, rules, star, settings, setSettings, onBack, onStar
             {(team.game_plan?.rules || []).length > 0 && (
               <label className="flex items-center gap-2" data-testid="use-plan"><input type="checkbox" checked={settings.use_game_plan !== false} onChange={(e) => setSettings({ ...settings, use_game_plan: e.target.checked })} /><b>Follow my game plan</b> <span className="text-xs text-lav-600">{team.game_plan.rules.length} rule{team.game_plan.rules.length === 1 ? '' : 's'}; plan pieces stay locked</span></label>
             )}
+            <div className="pt-2 border-t border-lav-100"><VarietyPicker value={settings.variety || 'meta'} onChange={(v) => setSettings({ ...settings, variety: v })} testid="evo-variety" /></div>
+            <div className="pt-2 border-t border-lav-100"><NichePicker value={settings.niche || 0} onChange={(v) => setSettings({ ...settings, niche: v })} testid="evo-niche" /></div>
             <div className="text-[11px] text-lav-500">{playstyle ? (playstyle.decisions ? `Based on ${playstyle.decisions} of your decisions. It's a learned bias, not a perfect copy.` : 'No decisions yet: play a battle in the Play tab first (until then this does nothing).') : ''}</div>
           </div>
           <button className="text-sm font-semibold text-violet-700 underline" onClick={() => setAdvanced(!advanced)}>{advanced ? 'Hide settings' : 'Change the settings'}</button>

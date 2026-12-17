@@ -116,7 +116,7 @@ export function NatureText({ nature }) {
       {pm ? (<>
         <span className="text-emerald-600 font-semibold">+{STAT_LABEL[pm[0]]}</span>
         <span className="text-rose-500 font-semibold">-{STAT_LABEL[pm[1]]}</span>
-      </>) : <span className="text-lav-500 text-xs">neutral</span>}
+      </>) : <span className="text-lav-500 text-xs">no stat change</span>}
     </span>
   );
 }

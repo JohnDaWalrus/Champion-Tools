@@ -137,7 +137,7 @@ export function BattleView({ id, onClose }: { id: number; onClose: () => void })
       <div ref={resultRef} className="scroll-mt-16 space-y-2" aria-live="polite">
         <StartErrors a={a} />
         {a.running && <RunningCard a={a} onCancel={a.cancel} />}
-        {!ended && !a.running && a.result && <DoThisCard result={a.result} state={st} onDid={c => { setPicked(c.key); toWhat(); }} onCalc={openCalc}
+        {!ended && !a.running && a.result && <DoThisCard result={a.result} state={st} onRetry={a.go} onDid={c => { setPicked(c.key); toWhat(); }} onCalc={openCalc}
           onDetails={() => { const d = document.getElementById('full-results') as HTMLDetailsElement | null; if (d) { d.open = true; d.scrollIntoView({ behavior: 'smooth' }); } }} />}
         {!a.running && !a.result && !ended && (
           <div className="rounded-2xl border border-dashed border-ink-600 p-3 text-sm text-slate-300">

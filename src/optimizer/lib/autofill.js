@@ -1,5 +1,7 @@
 // Auto-fill: a team with 1–5 Pokémon gets its empty slots filled with teammates that fit it.
-// Score per candidate (greedy, slot by slot, re-scored after each pick):
+// autofill()/swapIn() use the team-synergy scorer (lib/synergy.js): fit to YOUR team, not popularity. The old
+// teammate-%-driven version is kept below as autofillLegacy() for the old-vs-new comparison tests.
+// Legacy score per candidate (greedy, slot by slot, re-scored after each pick):
 //   teammate %   : sum over current members of "% of <member> teams that run <candidate>" (Reg M-D usage teammate data;
 //                  falls back to "% of <candidate> teams that run <member>" when the member's list doesn't have it)
 //   game plan    : big bonus when its most-used set gives what the plan needs (Trick Room setter for a Trick Room plan,
@@ -11,6 +13,8 @@
 import { toId, canonicalFormat } from './util.js';
 import { TYPES, defensiveProfile } from './typeChart.js';
 import { planFieldNeeds } from './fieldConds.js';
+import { itemFit } from './setSanity.js';
+import { synergyModel } from './synergy.js';
 
 const FAKE_OUT = new Set(['fakeout']);
 const SPEED = new Set(['tailwind', 'trickroom', 'icywind', 'electroweb', 'thunderwave', 'scaryface']);
@@ -165,7 +169,7 @@ function scoreCandidate(dex, fmt, members, species, needs) {
  * Added Pokémon carry auto: true (never locked / kept by default, so evolution can still replace them).
  * `skip` = species not to suggest again (e.g. ones the user removed).
  */
-export function autofill(dex, team, fmt, plan = null, { skip = [], size = 6 } = {}) {
+export function autofillLegacy(dex, team, fmt, plan = null, { skip = [], size = 6 } = {}) {
   fmt = canonicalFormat(fmt);
   const members = team.map((m) => ({ ...m }));
   const needs = planNeedsOf(plan);
@@ -190,7 +194,7 @@ export function autofill(dex, team, fmt, plan = null, { skip = [], size = 6 } = 
 }
 
 /** One suggestion for a specific slot (Swap): the chosen alternative with Item Clause re-checked against the rest. */
-export function swapIn(dex, team, fmt, slot, species, plan = null) {
+export function swapInLegacy(dex, team, fmt, slot, species, plan = null) {
   fmt = canonicalFormat(fmt);
   const others = team.filter((_, i) => i !== slot);
   const r = scoreCandidate(dex, fmt, others, species, planNeedsOf(plan));
@@ -201,3 +205,69 @@ export function swapIn(dex, team, fmt, slot, species, plan = null) {
 }
 
 export { isMegaSet, candidates as _candidates, scoreCandidate as _score };
+
+// ------------------------------------------------------------------ synergy-based auto-fill
+const monOf = (set) => ({ species: set.species, item: set.item, ability: set.ability, nature: set.nature, sp: { ...set.sp }, moves: [...set.moves], gender: null, auto: true });
+
+/** Fit `cand` (a synergy result) into the team: Item Clause / one Mega. Returns the set or null. */
+function fitItem(dex, fmt, members, cand) {
+  const megaTaken = members.some((m) => isMegaSet(dex, m));
+  const used = new Set(members.map((m) => toId(m.item)).filter(Boolean));
+  const stone = (dex.items[toId(cand.set.item)] || {}).megaStone || (dex.items[toId(cand.set.item)] || {}).megaEvolves;
+  if (stone) { if (megaTaken || used.has(toId(cand.set.item))) return null; return { ...cand.set }; }
+  // same as pickItem, but never an item that clashes with the set (Choice + status moves, Light Clay without screens...)
+  const u = dex.usageEntry(cand.set.species, fmt);
+  const ok = (name) => name && !used.has(toId(name)) && dex.itemFits(name, cand.set.species, fmt) && !(megaTaken && isMegaSet(dex, { species: cand.set.species, item: name }))
+    && itemFit(dex, cand.set, name) > 0;
+  let item = ok(cand.set.item) ? cand.set.item : '';
+  if (!item) for (const it of u.items || []) if (it.id !== 'nothing' && ok(it.name)) { item = it.name; break; }
+  if (!item) for (const n of FALLBACK_ITEMS) if (ok(n)) { item = n; break; }
+  if (!item) return null;
+  return { ...cand.set, item };
+}
+
+/**
+ * Fill a team with 1–5 Pokémon up to 6, picking by fit to the team (synergy.js). Greedy slot by slot, re-scored after
+ * each pick. Returns {team, added: [{slot, species, key, score, why, parts, reason, source, alternatives}], needs}.
+ * Added Pokémon carry auto: true (never locked, so evolution can still replace them).
+ */
+export function autofill(dex, team, fmt, plan = null, { skip = [], size = 6, alternatives = 5, niche = 0 } = {}) {
+  fmt = canonicalFormat(fmt);
+  const members = team.map((m) => ({ ...m }));
+  const needs = planNeedsOf(plan);
+  const added = [];
+  if (!members.length || members.length >= size) return { team: members, added, needs: [...needs] };
+  const model = synergyModel(dex, fmt);
+  while (members.length < size) {
+    const ranked = model.rank(members, { plan, skip, niche });
+    let pick = null; let set = null; const alts = [];
+    for (const c of ranked) {
+      const s = fitItem(dex, fmt, members, c);
+      if (!s) continue;
+      if (!pick) { pick = c; set = s; } else if (alts.length < alternatives) alts.push({ key: c.key, species: c.species, score: c.score, why: c.why, niche: c.niche, usage: c.usage });
+      if (alts.length >= alternatives) break;
+    }
+    if (!pick) break;
+    const mon = monOf(set);
+    members.push(mon);
+    added.push({ slot: members.length - 1, species: mon.species, key: pick.key, score: pick.score, why: pick.why, parts: pick.parts, source: pick.source, niche: pick.niche, usage: pick.usage,
+      reason: `Added ${mon.species}: ${pick.why.length ? pick.why.join('; ') : 'best overall fit for your team'}`, alternatives: alts });
+  }
+  const finalBases = new Set(members.map((m) => toId(dex.baseSpecies(m.species))));
+  for (const a of added) a.alternatives = a.alternatives.filter((x) => !finalBases.has(toId(dex.baseSpecies(x.species))));
+  return { team: members, added, needs: [...needs] };
+}
+
+/** Put candidate `key` (species name or Mega key like "Staraptor-Mega") into `slot`, Item Clause re-checked. */
+export function swapIn(dex, team, fmt, slot, key, plan = null, { set: customSet = null } = {}) {
+  fmt = canonicalFormat(fmt);
+  const others = team.filter((_, i) => i !== slot);
+  const model = synergyModel(dex, fmt);
+  const r = model.score(model.context(others, plan), customSet ? { ...model.cand(key), set: customSet, source: 'role', sourceLabel: 'set built from its moves and stats' } : key);
+  if (!r) throw new Error(`${key} can't join this team (Species Clause or one Mega)`);
+  const set = fitItem(dex, fmt, others, r);
+  if (!set) throw new Error(`${key} can't join this team (Item Clause or one Mega)`);
+  const mon = monOf(set);
+  const out = team.map((m) => ({ ...m })); out[slot] = mon;
+  return { team: out, mon, scored: r };
+}

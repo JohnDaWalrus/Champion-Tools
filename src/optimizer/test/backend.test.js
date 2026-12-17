@@ -39,8 +39,11 @@ describe('virtual backend', () => {
     expect(p.learnset.length).toBeGreaterThan(20);
     const mu = await backend.metaUsage('vgc_regmd', 10);
     expect(mu.results.length).toBe(10);
-    const mt = await backend.metaTeams('vgc_regmd');
+    const mt = await backend.metaTeams('vgc_regmd', 'meta');
     expect(mt.teams.length).toBe(8);
+    const all = await backend.metaTeams('vgc_regmd', 'balanced');
+    expect(all.teams.filter((t) => t.tier === 'meta').length).toBe(8);
+    expect(all.tiers.length).toBe(5);
     await expect(backend.pokemon('Notamon', 'vgc_regmd')).rejects.toThrow(/No Pokémon/);
   });
 

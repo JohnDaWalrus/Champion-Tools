@@ -65,7 +65,7 @@ export function buildMetaTeams(dex, fmt, count = 8) {
   return teams;
 }
 
-function realTeams(dex, fmt, count) {
+export function realTeams(dex, fmt, count) {
   const raw = dex.usage[canonicalFormat(fmt)] || {};
   const out = []; const chosen = []; const perPlayer = {};
   for (const t of raw.sample_teams || []) {

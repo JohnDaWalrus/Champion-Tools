@@ -167,6 +167,19 @@ export function Live() {
     })();
   }, [ver, phase, regs.data, bringVer]); // eslint-disable-line
   useEffect(() => { if (job.result && sound) ding(); }, [job.result]); // eslint-disable-line
+  // If an answer comes back with no finished battles (e.g. it was cut short), re-run that turn: automatically once, then by button.
+  const retried = useRef<number | null>(null);
+  const retryTurn = async () => {
+    if (!jobState || !b || b.ended) return;
+    try {
+      const st = await api.analyzeScenario(jobState, { ...settingsPayload(analysis), budget: 'quick', scenarios: false }, true);
+      setJobId(st.jobId);
+    } catch (e) { setErr(e); }
+  };
+  const unscored = !!(job.result && job.result.kind !== 'one-turn-heuristic' && job.result.candidates.length && !job.result.candidates.some((c: any) => c.primary?.winRate !== null && c.primary?.winRate !== undefined));
+  useEffect(() => {
+    if (!job.running && unscored && b && jobTurn === b.turn && retried.current !== jobTurn) { retried.current = jobTurn; retryTurn(); }
+  }, [unscored, job.running, jobTurn]); // eslint-disable-line
 
   const players = b ? `${b.players?.p1 || 'p1'} vs ${b.players?.p2 || 'p2'}` : '';
 
@@ -229,7 +242,7 @@ export function Live() {
             </div>
           )}
           {job.running && <div className="panel text-xs text-slate-300" data-testid="live-running">Thinking about turn {jobTurn}… {job.progress ? `${job.progress.completed ?? 0} battles simulated` : ''}</div>}
-          {!job.running && job.result && jobState && jobTurn === b.turn && !b.ended && <DoThisCard result={job.result} state={jobState} />}
+          {!job.running && job.result && jobState && jobTurn === b.turn && !b.ended && <DoThisCard result={job.result} state={jobState} onRetry={retryTurn} />}
           {job.result && jobTurn !== b.turn && !b.ended && <p className="text-xs text-slate-400">New turn, updating…</p>}
           {job.error && <ErrorBox error={job.error} />}
           {warn.length > 0 && <details className="text-[11px] text-slate-400"><summary>Notes ({warn.length})</summary>{warn.map(w => <div key={w}>{w}</div>)}</details>}

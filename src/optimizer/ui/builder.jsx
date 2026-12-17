@@ -207,7 +207,7 @@ function Editor({ mon, formatId, onChange, onRemove }) {
           </Field>
           <Field label="Nature">
             <select value={mon.nature} onChange={(e) => onChange({ ...mon, nature: e.target.value })} className="w-full rounded-full border border-lav-200 px-3 py-2 text-sm bg-white">
-              {Object.entries(NATURES).map(([n, [p, m]]) => <option key={n} value={n}>{n}{p ? ` (+${STAT_LABEL[p]} −${STAT_LABEL[m]})` : ' (neutral)'}</option>)}
+              {Object.entries(NATURES).map(([n, [p, m]]) => <option key={n} value={n}>{n}{p ? ` (+${STAT_LABEL[p]} −${STAT_LABEL[m]})` : ' (no stat change)'}</option>)}
             </select>
           </Field>
         </div>

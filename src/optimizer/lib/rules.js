@@ -2,6 +2,7 @@
 import { GENERAL_ITEMS, UTILITY_MOVES } from './dex.js';
 import { NATURES, SP_MAX_STAT, SP_MAX_TOTAL, STAT_KEYS, toId, deepCopy, stableStringify, sortBy, maxBy, uniq } from './util.js';
 import { applyCritical, validatePlan } from './gameplan.js';
+import { repair as saneRepair, moveFit, itemFit } from './setSanity.js';
 
 export const NATURE_NAMES = Object.keys(NATURES);
 
@@ -72,6 +73,13 @@ export function normalizeRequest(req) {
     seed: req.seed === undefined || req.seed === null ? 2026 : Math.trunc(Number(req.seed)),
     ai_plays_like_me: !!req.ai_plays_like_me, opponents_like_me: !!req.opponents_like_me,
     game_plan: req.game_plan ?? null, use_game_plan: req.use_game_plan !== false,
+    niche: Math.max(0, Math.min(2, Math.trunc(Number(req.niche) || 0))),
+    // Dec 16 benchmark (12 runs, 4 teams x 3 seeds): usage-weighted proposals + set sanity beat the fit-only picker by
+    // ~15 pts, so evolution proposes by usage unless niche picks are on (they need the fit model)
+    species_picker: ['usage', 'synergy', 'blend', 'mix'].includes(req.species_picker) ? req.species_picker : (Number(req.niche) > 0 ? 'synergy' : 'usage'),
+    // training on the 8 meta teams beat Balanced training on meta by ~7 pts at equal all-tier, so Meta only is the default
+    variety: ['meta', 'balanced', 'wild'].includes(req.variety) ? req.variety : 'meta',
+    set_sanity: req.set_sanity !== false,
   };
   out.elite_count = Math.min(out.elite_count, Math.max(1, Math.floor(out.population_size / 2)));
   return out;
@@ -135,12 +143,138 @@ export function compileRules(dex, req) {
 }
 
 export class Operators {
-  constructor(dex, fmt, rules, rng, poolSize = 80) {
+  /**
+   * opts.synergy: a SynergyModel (lib/synergy.js). When given, species swaps consider every legal Pokémon and are weighted by
+   * how well each fits the rest of the team being mutated (20% of swaps explore the pool uniformly). Without it the
+   * original behaviour is kept (top `poolSize` by usage, weighted by usage) — the golden tests against the desktop use that.
+   */
+  constructor(dex, fmt, rules, rng, poolSize = 80, opts = {}) {
     this.dex = dex; this.fmt = fmt; this.rules = rules; this.rng = rng;
+    this.syn = opts.synergy || null; this.plan = opts.plan || null;
+    this.explore = opts.explore ?? 0.2;
+    // species proposal mode with a synergy model: 'synergy' (fit only), 'blend' (fit x strength: usage carries real
+    // information about power), 'mix' (half the swaps use the old usage picker, half the fit picker)
+    this.picker = this.syn ? (opts.picker || 'synergy') : 'usage';
+    this.strengthExp = opts.strengthExp ?? 1.0; this.synTemp = opts.synTemp ?? 10;
+    this.niche = opts.niche || 0;
     const pool = dex.competitivePool(fmt, poolSize);
-    this.general_pool = pool.map((p) => p.species);
+    this.general_pool = this.syn ? [...this.syn.pool] : pool.map((p) => p.species);
     this._usageWeight = new Map(pool.map((p) => [toId(p.species), Math.max(0.2, p.usage)]));
     this._moveCandCache = new Map();
+    this._synCache = new Map();
+    this.synStats = { picks: 0, explore: 0 };
+    // set sanity (lib/setSanity.js): on by default with the synergy picker; off for the legacy/golden path
+    this.sanity = opts.sanity ?? !!this.syn;
+    this.planTR = /trick ?room/i.test(JSON.stringify(this.plan || '')) || rules.some((r) => r.require_moves.includes('Trick Room'));
+    this.repairLog = new Map();
+    this.sanityStats = { checked: 0, repaired: 0, repairs: 0, warnings: [] };
+  }
+  _trickRoom(t) { return this.planTR || t.some((m) => (m.moves || []).some((x) => toId(x) === 'trickroom')); }
+  /** Sanity options for slot i of team t (locks only apply to the user's own Pokémon). */
+  _saneOpts(i, mon, t) {
+    const r = this.rules[i]; const isOrig = mon.species === r.orig.species;
+    const lockMoves = [0, 1, 2, 3].map((j) => (isOrig && !!r.lock_moves[j]) || (isOrig && r.require_moves.includes(mon.moves[j])) || (isOrig && r.move_pools[j].length > 0 && r.move_pools[j].length < 2));
+    const usedItems = new Set(t.filter((_, k) => k !== i).map((m) => m.item));
+    return {
+      trickRoom: this._trickRoom(t), ref: isOrig ? r.orig : null,
+      locks: { item: isOrig && r.lock_item, ability: isOrig && r.lock_ability, nature: !!r.lock_nature && isOrig, moves: lockMoves, sp: isOrig ? r.lock_sp : new Set() },
+      itemCandidates: () => this.itemCandidates(i, mon.species).filter((x) => !usedItems.has(x)),
+      moveCandidates: (j) => this.moveCandidates(i, mon.species, j),
+      natureCandidates: () => this.natureCandidates(i),
+      pick: (l) => (l.length ? this._pick(l, l.map((_, k) => Math.max(0.05, 1 - k * 0.04))) : null),
+    };
+  }
+  /** Repair nonsense sets in team t in place; remembers what was repaired for the results. */
+  _saneTeam(t) {
+    t.forEach((mon, i) => {
+      this.sanityStats.checked++;
+      const o = this._saneOpts(i, mon, t);
+      const r = saneRepair(this.dex, mon, o);
+      if (r.repairs.length) {
+        Object.assign(mon, { item: r.set.item, nature: r.set.nature, moves: r.set.moves, sp: r.set.sp });
+        this.sanityStats.repaired++; this.sanityStats.repairs += r.repairs.length;
+        this.repairLog.set(setKeyOf(mon), r.repairs);
+      }
+      if (r.warnings.length) for (const w of r.warnings) { const k = `${mon.species}: ${w}`; if (!this.sanityStats.warnings.includes(k) && this.sanityStats.warnings.length < 20) this.sanityStats.warnings.push(k); }
+    });
+    return t;
+  }
+  /** Synergy-weighted species pick for slot i of team t from cands (cached per rest-of-team). */
+  _synergyPick(t, i, cands) {
+    this.synStats.picks++;
+    if (this.rng.random() < this.explore) { this.synStats.explore++; return this.rng.choice(cands); }
+    const others = t.filter((_, k) => k !== i);
+    // niche picks go into an otherwise strong team: at most 1 (Some) / 2 (Lots) niche newcomers per team, so once the
+    // rest of the team already has that many, this slot is picked without the niche boost
+    const nicheCap = this.niche >= 2 ? 2 : 1;
+    const nicheHere = this.niche > 0 && others.filter((m) => this.isNiche(m.species)).length < nicheCap ? this.niche : 0;
+    const key = JSON.stringify([i, nicheHere, others.map((m) => [m.species, m.item, m.ability, [...(m.moves || [])].sort()]), cands.length, cands[0], cands[cands.length - 1]]);
+    let hit = this._synCache.get(key);
+    if (!hit) {
+      const ctx = this.syn.context(others, this.plan);
+      const scored = [];
+      const T = this.synTemp; const blend = this.picker === 'blend'; this._nicheHere = nicheHere;
+      for (const sp of cands) {
+        const r = this.syn.score(ctx, sp, { niche: nicheHere });
+        if (!r) continue;
+        // log-weight: fit / T, plus (blend) strength^a with strength = usage % (floored; Megas use their base Pokémon's)
+        let lw = r.score / T;
+        if (blend) lw += this.strengthExp * Math.log(this._strength(sp));
+        scored.push([sp, lw]);
+      }
+      scored.sort((a, b) => b[1] - a[1]);
+      const top = scored.slice(0, blend ? 40 : 30);
+      const best = top.length ? top[0][1] : 0;
+      hit = top.length ? [top.map((x) => x[0]), top.map((x) => Math.exp(x[1] - best))] : [cands, null];
+      if (this._synCache.size > 5000) this._synCache.clear();
+      this._synCache.set(key, hit);
+    }
+    return this._pick(hit[0], hit[1]);
+  }
+  /** Strength prior for the blend picker: usage % in this format (floored at 0.3; niche on lowers the floor's penalty). */
+  _strength(key) {
+    const sp = this.dex.isMega(key) ? this.dex.baseSpecies(key) : (this.syn.cand(key) || {}).species || key;
+    const u = Number(this.dex.usageEntry(sp, this.fmt).usage_pct || 0);
+    const floor = this._nicheHere >= 2 ? 3 : this._nicheHere >= 1 ? 1 : 0.3;
+    return Math.max(floor, u);
+  }
+  /** Usage below the niche threshold in this format (and not on the original team). */
+  isNiche(species) {
+    if (this.rules.some((r) => r.orig.species === species)) return false;
+    return Number(this.dex.usageEntry(species, this.fmt).usage_pct || 0) < 2;
+  }
+  /** Extra set-only mutations on slot i (item / ability / nature / spread / moves), respecting locks via the normal pools. */
+  _tuneSlot(i, mon, steps) {
+    const r = this.rules[i];
+    for (let s = 0; s < steps; s++) {
+      const op = this.rng.choice(['item', 'move', 'move', 'spread', 'ability', 'nature']);
+      if (op === 'item' && !r.lock_item) { const c = this.itemCandidates(i, mon.species).filter((x) => x !== mon.item); mon.item = this._pick(c, this._itemWeights(mon.species, c)) || mon.item; }
+      else if (op === 'ability') { const c = this.abilityCandidates(i, mon.species).filter((x) => x !== mon.ability); mon.ability = this._pick(c, this._abilityWeights(mon.species, c)) || mon.ability; }
+      else if (op === 'nature' && !r.lock_nature) { const c = this.natureCandidates(i).filter((x) => x !== mon.nature); mon.nature = this._pick(c) || mon.nature; }
+      else if (op === 'spread') this._mutateSpread(i, mon);
+      else if (op === 'move') {
+        const j = this.rng.randrange(4);
+        const c = this.moveCandidates(i, mon.species, j).filter((m) => !mon.moves.includes(m));
+        const pick = this._pick(c, this._moveWeights(mon.species, c));
+        if (pick) { while (mon.moves.length <= j) mon.moves.push(pick); mon.moves[j] = pick; }
+      }
+    }
+  }
+  _newSet(i, sp) { return this.syn ? this._synergySet(i, sp) : this.sampleSet(i, sp); }
+  /** Set for a species picked by synergy: its synergy base set (usage / last regulation / basic legal), sometimes a
+   *  usage-sampled variation so sets keep evolving. A Mega key gives the base Pokémon holding the stone. */
+  _synergySet(i, key) {
+    const c = this.syn.cand(key);
+    const hasUsage = (this.dex.usageEntry(c.species, this.fmt).moves || []).length > 0;
+    if (!this.dex.isMega(key) && hasUsage && this.rng.random() < 0.5) return this.sampleSet(i, c.species);
+    // niche on: thin usage data -> sometimes a set built from its learnset and stats/role instead
+    const thin = (this.dex.usageEntry(c.species, this.fmt).moves || []).length < 6;
+    if (this.niche > 0 && thin && this.rng.random() < (this.niche >= 2 ? 0.5 : 0.25)) {
+      const rs = this.syn.roleSet(this.dex.isMega(key) ? this.dex.baseSpecies(key) : c.species);
+      if (this.dex.isMega(key)) rs.item = c.set.item;
+      if (rs.moves.length) return deepCopy({ species: c.set.species, ability: rs.ability || c.set.ability, item: rs.item, nature: rs.nature, sp: { ...rs.sp }, moves: [...rs.moves] });
+    }
+    return deepCopy({ species: c.set.species, ability: c.set.ability, item: c.set.item, nature: c.set.nature, sp: { ...c.set.sp }, moves: [...c.set.moves] });
   }
   _pick(options, weights = null) {
     if (!options.length) return null;
@@ -250,15 +384,32 @@ export class Operators {
       const op = this.rng.choice(ops);
       if (op === 'species') {
         const used = new Set(t.filter((m, k) => k !== i).map((m) => this.dex.baseSpecies(m.species)));
-        const cands = this.speciesCandidates(i).filter((sp) => !used.has(this.dex.baseSpecies(sp)) && sp !== mon.species);
+        let cands = this.speciesCandidates(i).filter((sp) => !used.has(this.dex.baseSpecies(sp)) && sp !== mon.species);
+        if (this.syn) {
+          const otherMega = t.some((m, k) => k !== i && (this.dex.isMega(m.species) || !!this.syn.megaFormeOf(m)));
+          if (otherMega) cands = cands.filter((sp) => !this.dex.isMega(sp));
+        }
         if (cands.length) {
-          const w = cands.map((sp) => this._usageWeight.get(toId(sp)) ?? 0.3);
-          const sp = this._pick(cands, w);
-          t[i] = sp === r.orig.species ? deepCopy(r.orig) : this.sampleSet(i, sp);
+          const useUsage = !this.syn || (this.picker === 'mix' && this.rng.random() < 0.5);
+          if (!useUsage) {
+            const sp = this._synergyPick(t, i, cands);
+            t[i] = sp === r.orig.species ? deepCopy(r.orig) : this._synergySet(i, sp);
+            // niche picks get their set tuned a few times before they're judged
+            if (this.niche > 0 && sp !== r.orig.species && this.isNiche(t[i].species)) { this.synStats.niche = (this.synStats.niche || 0) + 1; this._tuneSlot(i, t[i], this.niche >= 2 ? 3 : 1); }
+          } else {
+            // old picker: top-80 usage pool weighted by usage (with a synergy model, 'mix' mode uses it for half the swaps)
+            const uc = this.syn ? cands.filter((sp) => this._usageWeight.has(toId(sp))) : cands;
+            const cc = uc.length ? uc : cands;
+            const w = cc.map((sp) => this._usageWeight.get(toId(sp)) ?? 0.3);
+            const sp = this._pick(cc, w);
+            t[i] = sp === r.orig.species ? deepCopy(r.orig) : this.sampleSet(i, sp);
+          }
         }
       } else if (op === 'item' && !r.lock_item) {
         const c = this.itemCandidates(i, mon.species).filter((x) => x !== mon.item);
-        mon.item = this._pick(c, this._itemWeights(mon.species, c)) || mon.item;
+        let w = this._itemWeights(mon.species, c);
+        if (this.sanity) { const so = { trickRoom: this._trickRoom(t) }; w = c.map((x, k) => (w && w.length ? w[k] : 1) * itemFit(this.dex, mon, x, so)); }
+        mon.item = this._pick(c, w) || mon.item;
       } else if (op === 'ability' && !(r.lock_ability && mon.species === r.orig.species)) {
         const c = this.abilityCandidates(i, mon.species).filter((x) => x !== mon.ability);
         mon.ability = this._pick(c, this._abilityWeights(mon.species, c)) || mon.ability;
@@ -273,13 +424,20 @@ export class Operators {
         if (js.length) {
           const j = this.rng.choice(js);
           const c = this.moveCandidates(i, mon.species, j).filter((m) => !mon.moves.includes(m));
-          const pick = this._pick(c, this._moveWeights(mon.species, c));
+          let w = this._moveWeights(mon.species, c);
+          if (this.sanity) { const so = { trickRoom: this._trickRoom(t), ref: isOrig ? r.orig : null }; w = c.map((x, k) => (w && w.length ? w[k] : 1) * moveFit(this.dex, mon, j, x, so)); }
+          const pick = this._pick(c, w);
           if (pick) {
             while (mon.moves.length <= j) mon.moves.push(pick);
             mon.moves[j] = pick;
           }
         }
       }
+    }
+    // niche on: a team carrying a niche newcomer also gets an extra set tweak on it (more attempts to make it work)
+    if (this.syn && this.niche > 0) {
+      const ni = free.filter((i) => this.isNiche(t[i].species));
+      if (ni.length && this.rng.random() < (this.niche >= 2 ? 0.6 : 0.3)) { const k = this.rng.choice(ni); this._tuneSlot(k, t[k], 1); }
     }
     return this.repair(t);
   }
@@ -328,7 +486,7 @@ export class Operators {
     this.rules.forEach((r, i) => {
       if (r.keep_species && t[i].species !== r.orig.species) t[i] = deepCopy(r.orig);
       const cands = this.speciesCandidates(i);
-      if (!cands.includes(t[i].species)) t[i] = cands.includes(r.orig.species) ? deepCopy(r.orig) : this.sampleSet(i, this.rng.choice(cands));
+      if (!cands.includes(t[i].species)) t[i] = cands.includes(r.orig.species) ? deepCopy(r.orig) : this._newSet(i, this.rng.choice(cands));
     });
     const used = new Set();
     for (const i of sortBy([...t.keys()], (k) => [this.rules[k].keep_species ? 0 : 1, k])) {
@@ -338,7 +496,7 @@ export class Operators {
         const cands = this.speciesCandidates(i).filter((s) => !used.has(this.dex.baseSpecies(s)));
         if (cands.length) {
           const s = this.rng.choice(cands);
-          t[i] = s === r.orig.species ? deepCopy(r.orig) : this.sampleSet(i, s);
+          t[i] = s === r.orig.species ? deepCopy(r.orig) : this._newSet(i, s);
           base = this.dex.baseSpecies(t[i].species);
         }
       }
@@ -360,6 +518,7 @@ export class Operators {
         } else seen[it] = i;
       }
     }
+    if (this.sanity) this._saneTeam(t);
     return t;
   }
 
@@ -423,6 +582,9 @@ export class Operators {
     mon.sp = sp;
   }
 }
+
+/** Key of a set (for the repair log). */
+export function setKeyOf(m) { return stableStringify({ s: m.species, i: m.item, a: m.ability, n: m.nature, m: m.moves, p: m.sp }); }
 
 export function checkTeam(dex, rules, team, ops = null, fmt = null) {
   const errs = [];

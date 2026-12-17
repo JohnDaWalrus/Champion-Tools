@@ -186,18 +186,37 @@ export function App({ initial = {}, active: tabActive = true }) {
   const [fillBusy, setFillBusy] = useState(false);
   const setFill = (f) => { setFillState(f); save('pco.fill', f); };
   const fillRef = useRef(fill); fillRef.current = fill;
+  const [fillTest, setFillTest] = useState(null); // {done, total} while picks are battle-checked
   const autoFill = async (t, skip = (fillRef.current && fillRef.current.skip) || [], quiet = false) => {
     const n = t.pokemon.length;
     if (n < 1 || n > 5) return;
     setFillBusy(true);
+    let filled = null;
     try {
-      const r = await api.autofill(plainTeam(t), t.format_id || formatId, skip);
+      const r = await api.autofill(plainTeam(t), t.format_id || formatId, skip, settings.niche || 0);
       if (!r.added.length) { if (!quiet) notify('No legal teammates left to add', 'error'); return; }
       setTeamRef.current({ ...t, pokemon: r.team.pokemon }, true);
       const keep = ((fillRef.current && fillRef.current.added) || []).filter((a) => t.pokemon.some((m) => m.species === a.species && m.auto));
       setFill({ added: [...keep, ...r.added], skip });
-      notify(`Added ${r.added.map((a) => a.species).join(', ')} to fill your team`);
+      filled = { team: { ...t, pokemon: r.team.pokemon }, added: r.added, keep };
     } catch (e) { notify(`Couldn't fill the team: ${e.message}`, 'error'); } finally { setFillBusy(false); }
+    // Niche Off uses the original ladder-pairing picks with no battle check (John's choice, Dec 16, 2026)
+    if (filled && (settings.niche || 0) > 0) await testFill(filled);
+  };
+  // Step 2: check the picks in real battles vs the meta (same seeds for every option), keep the best per slot.
+  const testFill = async ({ team: ft, added, keep }) => {
+    const speciesKey = (tm) => tm.pokemon.map((m) => m.species).join('|');
+    const before = speciesKey(ft);
+    setFillTest({ done: 0, total: 0 });
+    const poll = setInterval(() => { api.autofillProgress().then((p) => setFillTest({ done: p.done, total: p.total })).catch(() => {}); }, 700);
+    try {
+      const r = await api.autofillTest(plainTeam(ft), ft.format_id || formatId, added, !!settings.quickFill, settings.niche || 0);
+      if (speciesKey(teamRef.current) !== before) return; // the user changed the team meanwhile: keep their edits
+      setTeamRef.current({ ...ft, pokemon: r.team.pokemon }, true);
+      setFill({ ...(fillRef.current || {}), added: [...keep, ...r.added], tested: { seconds: r.seconds, battles: r.battles } });
+      const swapped = r.added.filter((a) => a.replaced);
+      notify(swapped.length ? `Battle check swapped ${swapped.map((a) => `${a.replaced} → ${a.species}`).join(', ')}` : 'Battle check done: the picks held up');
+    } catch (e) { notify(`Couldn't battle-check the picks: ${e.message}`, 'error'); } finally { clearInterval(poll); setFillTest(null); }
   };
   const removeAdded = (a) => {
     const t = teamRef.current;
@@ -211,11 +230,12 @@ export function App({ initial = {}, active: tabActive = true }) {
     if (slot < 0) return;
     setFillBusy(true);
     try {
-      const r = await api.autofillSwap(plainTeam(t), t.format_id || formatId, slot, alt.species);
+      const r = await api.autofillSwap(plainTeam(t), t.format_id || formatId, slot, alt.key || alt.species, settings.niche || 0);
       setTeamRef.current({ ...t, pokemon: r.team.pokemon }, true);
       const why = alt.why || [];
-      const entry = { ...a, species: alt.species, why, score: alt.score, reason: `Added ${alt.species}: ${why.length ? why.join(', ') : 'a strong pick in this regulation'}`,
-        alternatives: [{ species: a.species, score: a.score, why: a.why }, ...a.alternatives.filter((x) => x.species !== alt.species)] };
+      const entry = { ...a, species: r.team.pokemon[slot].species, key: alt.key, why, score: alt.score, win_rate: alt.win_rate ?? null, games: alt.games ?? null, replaced: null,
+        reason: `Added ${r.team.pokemon[slot].species}${alt.win_rate != null ? ` (won ${alt.win_rate}% of ${alt.games} test battles)` : ''}: ${why.length ? why.join('; ') : 'best overall fit for your team'}`,
+        alternatives: [{ species: a.species, key: a.key, score: a.score, why: a.why, win_rate: a.win_rate ?? null, games: a.games ?? null }, ...a.alternatives.filter((x) => x.species !== alt.species)] };
       setFill({ ...(fillRef.current || {}), added: ((fillRef.current && fillRef.current.added) || []).map((x) => (x.species === a.species ? entry : x)) });
     } catch (e) { notify(e.message, 'error'); } finally { setFillBusy(false); }
   };
@@ -227,6 +247,7 @@ export function App({ initial = {}, active: tabActive = true }) {
     prevView.current = view;
   }, [view]);
   useEffect(() => { save('pco.rules', rules); }, [rules]);
+  useEffect(() => { api.setVariety(settings.variety || 'meta').catch(() => {}); }, [settings.variety]);
   useEffect(() => { save('pco.star', star); }, [star]);
   useEffect(() => { save('pco.settings', settings); }, [settings]);
 
@@ -279,7 +300,8 @@ export function App({ initial = {}, active: tabActive = true }) {
   const start = async () => {
     setStarting(true); setStartError(null);
     try {
-      const j = await api.startEvolve({ team: plainTeam(team), rules, star, ...settings, use_game_plan: settings.use_game_plan !== false });
+      const { quickFill: _qf, ...evoSettings } = settings;
+      const j = await api.startEvolve({ team: plainTeam(team), rules, star, ...evoSettings, use_game_plan: settings.use_game_plan !== false });
       setJob(j); setView('run');
     } catch (e) { setStartError(e); }
     setStarting(false);
@@ -349,12 +371,12 @@ export function App({ initial = {}, active: tabActive = true }) {
       </div>
     );
   } else if (view === 'play') body = <PlayTab team={team} formatId={formatId} engine={status?.engine} initialTeams={initial.metaTeams} initialState={initial.playState} initialPlaystyle={initial.playstyle} />;
-  else if (view === 'meta') body = <MetaTab team={team} formatId={formatId} engine={status?.engine} initialUsage={initial.metaUsage} initialTeams={initial.metaTeams} />;
+  else if (view === 'meta') body = <MetaTab team={team} formatId={formatId} engine={status?.engine} initialUsage={initial.metaUsage} initialTeams={null} variety={settings.variety || 'meta'} onVariety={(v) => setSettings({ ...settings, variety: v })} />;
   else {
     body = <Home team={team} onImport={() => setImportOpen(true)} onSetup={openWizard} runs={runs} runsError={runsError} onReloadRuns={loadRuns}
       onOpenRun={openRun} onDeleteRun={deleteRun} active={active} onOpenActive={() => setView('run')} onEditTeam={() => setView('builder')}
       onSendCoach={() => sendToCoach(team, team.name)}
-      fillCard={<AutoFillCard team={team} fill={fill} busy={fillBusy} onSwap={swapAdded} onRemove={removeAdded} onFill={() => autoFill(team)} />}
+      fillCard={<AutoFillCard team={team} fill={fill} busy={fillBusy || !!fillTest} testing={fillTest} quick={!!settings.quickFill} onQuick={(v) => setSettings({ ...settings, quickFill: v })} niche={settings.niche || 0} onNiche={(v) => setSettings({ ...settings, niche: v })} onSwap={swapAdded} onRemove={removeAdded} onFill={() => autoFill(team)} />}
       planCard={<GamePlanCard team={team} setTeam={setPlanTeam} />} />;
   }
 

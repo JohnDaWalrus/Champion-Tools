@@ -1,5 +1,6 @@
 // Round 4 screens: accept / deny changes, what each side brought, play the meta yourself, your playstyle, format info.
 import React, { useEffect, useRef, useState } from 'react';
+import { natureChangeText, natureWithEffect } from '../lib/natureInfo.js';
 import { api, plainTeam } from './api.js';
 import { Button, Card, Empty, ErrorBox, Spinner, Sprite, TeamSprites } from './ui.jsx';
 
@@ -103,7 +104,7 @@ export function ChangeReview({ result, onUseTeam, onCopyText, initialApplied = n
             <div className="flex items-center gap-2 mb-1"><Sprite species={result.original_team[slot].species} size={32} /><b className="text-sm">{result.original_team[slot].species}</b></div>
             {cs.map((c) => (
               <div key={c.id} className={`flex items-center gap-2 py-1 ${c.parent ? 'pl-6' : ''}`} data-change={c.id}>
-                <div className="flex-1 text-sm text-lav-900">{c.label}{c.kind === 'move' && c.to_category === 'Status' && <span className="ml-1 text-[10px] rounded-full bg-violet-100 text-violet-700 px-1.5">support</span>}</div>
+                <div className="flex-1 text-sm text-lav-900">{c.kind === 'nature' ? <span data-testid="nature-effect">{c.parent ? `${c.label.replace(/: .*$/, '')}: ${natureWithEffect(c.to)}` : `${result.original_team[c.slot].species}'s nature: ${natureChangeText(c.from, c.to)}`}</span> : c.label}{c.kind === 'move' && c.to_category === 'Status' && <span className="ml-1 text-[10px] rounded-full bg-violet-100 text-violet-700 px-1.5">support</span>}</div>
                 <button onClick={() => set(c.id, true)} className={`rounded-full px-3 py-1 text-xs font-bold ${decision[c.id] ? 'bg-emerald-600 text-white' : 'bg-white text-lav-700 border border-lav-200'}`}>Accept</button>
                 <button onClick={() => set(c.id, false)} className={`rounded-full px-3 py-1 text-xs font-bold ${!decision[c.id] ? 'bg-rose-600 text-white' : 'bg-white text-lav-700 border border-lav-200'}`}>Deny</button>
               </div>

@@ -53,11 +53,16 @@ function winText(r: AnalysisResult, c: Candidate) {
   return pct(c.primary.winRate, 0);
 }
 
-export function DoThisCard({ result, state, onDid, onDetails, onCalc }: { result: AnalysisResult; state: BattleState; onDid?: (c: Candidate) => void; onDetails?: () => void; onCalc?: (attackerSlot: number, move: string, target: number | undefined) => void }) {
+export function DoThisCard({ result, state, onDid, onDetails, onCalc, onRetry }: { result: AnalysisResult; state: BattleState; onDid?: (c: Candidate) => void; onDetails?: () => void; onCalc?: (attackerSlot: number, move: string, target: number | undefined) => void; onRetry?: () => void }) {
   const heuristic = result.kind === 'one-turn-heuristic';
   // a cancelled/partial job can carry plays with no simulations yet; never headline one of those as "n/a"
   const scored = heuristic ? result.candidates : result.candidates.filter(c => c.primary?.winRate !== null && c.primary?.winRate !== undefined);
-  if (!heuristic && result.candidates.length && !scored.length) return <div className="panel text-sm text-slate-300" data-testid="do-this-pending">Not enough battles simulated yet for this position. Press ANALYZE again.</div>;
+  if (!heuristic && result.candidates.length && !scored.length) return (
+    <div className="panel space-y-2 text-sm text-slate-300" data-testid="do-this-pending">
+      <div>Not enough battles finished for this position yet.</div>
+      {onRetry ? <button className="btn btn-primary py-1 text-sm" onClick={onRetry} data-testid="do-this-retry">Try again</button> : <div className="text-xs text-slate-400">Updating…</div>}
+    </div>
+  );
   result = scored === result.candidates ? result : { ...result, candidates: scored };
   const top = result.candidates[0];
   if (!top) return <div className="panel text-sm text-slate-300">No legal plays were found for this position.</div>;
