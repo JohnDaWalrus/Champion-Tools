@@ -95,7 +95,7 @@ export async function fillFromSpecies(names: string[], reg: any): Promise<{ sets
   }
   const BAD = new Set(['hyperbeam', 'gigaimpact', 'hydrocannon', 'blastburn', 'frenzyplant', 'rockwrecker', 'prismaticlaser', 'eternabeam', 'meteorassault', 'roaroftime',
     'selfdestruct', 'explosion', 'mistyexplosion', 'burnup', 'finalgambit', 'memento', 'lastresort', 'focuspunch', 'dreameater', 'belch', 'steelbeam', 'mindblown', 'skyattack', 'solarbeam', 'solarblade', 'futuresight', 'doomdesire', 'synchronoise', 'snore', 'shelltrap', 'fling', 'naturalgift', 'struggle', 'chatter']);
-  const FALLBACK_ITEMS = ['Sitrus Berry', 'Leftovers', 'Focus Sash', 'Life Orb', 'Lum Berry', 'Mental Herb', 'Safety Goggles', 'Covert Cloak', 'Shell Bell', 'Quick Claw', 'Scope Lens', 'White Herb', 'Bright Powder'];
+  const FALLBACK_ITEMS = ['Sitrus Berry', 'Leftovers', 'Focus Sash', 'Life Orb', 'Lum Berry', 'Mental Herb', 'Shell Bell', 'Quick Claw', 'Scope Lens', 'White Herb', 'Bright Powder'];
   const defaultSet = (w: any) => {
     const si = info[w.sp] || {}; const bs = si.baseStats || {}; const types = si.types || [];
     const phys = (bs.atk ?? 80) >= (bs.spa ?? 80); const fast = (bs.spe ?? 80) >= 85;
@@ -174,6 +174,34 @@ async function createTeam(body: { name: string; kind?: string; regulationId: str
   return t;
 }
 
+/** Items that aren't in this regulation (e.g. Safety Goggles in Champions) would block the whole import.
+ *  Your team: swap to that Pokémon's most-used legal item not already on the team (else a common legal item).
+ *  Opponent: clear it so the belief model guesses their item. Each change is listed as a warning. */
+async function fixIllegalItems(sets: any[], reg: any, mine: boolean, warnings: string[]) {
+  let legal: Set<string>;
+  try { legal = new Set((await sim().get('/dex/items', { reg: reg.id })).map((x: any) => toID(x.name))); } catch { return; }
+  if (!legal.size) return;
+  const bad = sets.map((s, i) => ({ s, i })).filter(({ s }) => s.item && !legal.has(toID(s.item)));
+  if (!bad.length) return;
+  let tbl: Record<string, any> = {};
+  if (mine) { try { tbl = ((await usage.getCached(reg.id)) || {}).species || {}; } catch { tbl = {}; } }
+  const taken = new Set(sets.filter(s => s.item && legal.has(toID(s.item))).map(s => toID(s.item)));
+  const common = ['Sitrus Berry', 'Leftovers', 'Focus Sash', 'Life Orb', 'Lum Berry', 'Mental Herb', 'Shell Bell', 'Quick Claw', 'White Herb', 'Scope Lens'];
+  for (const { s, i } of bad) {
+    const old = s.item;
+    if (!mine) { s.item = ''; warnings.push(`Pokémon ${i + 1} (${s.species}): ${old} isn't in ${reg.name}, so the coach will guess their item instead.`); continue; }
+    const u = tbl[s.species] || tbl[String(s.species).replace(/-Mega.*$/, '')];
+    let hasStatus = false;
+    try { const mv = await sim().get('/dex/moves', { reg: reg.id, species: s.species }); const cat: Record<string, string> = {}; for (const m of mv) cat[toID(m.name)] = m.category; hasStatus = (s.moves || []).some((m: string) => cat[toID(m)] === 'Status'); } catch { hasStatus = false; }
+    // no junk combos: Choice items / Assault Vest only on sets with no status moves (Protect, Tailwind, ...)
+    const fits = (x: string) => !(hasStatus && /^(choice (band|specs|scarf)|assault vest)$/i.test(x));
+    const used = ((u && u.items) || []).map((r: any) => r && r[1]).filter((x: any) => x && legal.has(toID(x)) && !/ite$|ite [XY]$/.test(x));
+    const pick = [...used, ...common].find((x: string) => legal.has(toID(x)) && !taken.has(toID(x)) && fits(x));
+    s.item = pick || '';
+    if (pick) taken.add(toID(pick));
+    warnings.push(`Pokémon ${i + 1} (${s.species}): ${old} isn't in ${reg.name}, so it holds ${pick || 'no item'} instead${pick && used[0] === pick ? ' (its most-used item)' : ''}. Change it if you want.`);
+  }
+}
 async function validate(regId: string, sets: any[]) { return sim().post('/teams/validate', { regulationId: regId, sets }); }
 
 // ------------------------------------------------------------------ battles helpers
@@ -335,6 +363,7 @@ export const api = {
         }
       }
     }
+    if (pr.sets.length) await fixIllegalItems(pr.sets, reg, !!opts.fillDefaults, pr.warnings);
     const out: any = { sets: pr.sets, parseErrors: pr.errors, warnings: pr.warnings, regulationId: reg.id };
     out.validation = pr.sets.length && !pr.errors.length ? await validate(reg.id, pr.sets) : null;
     out.valid = !pr.errors.length && !!(out.validation && out.validation.valid);

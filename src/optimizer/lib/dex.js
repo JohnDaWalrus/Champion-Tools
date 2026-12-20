@@ -6,7 +6,7 @@ export const DISALLOWED_NONSTANDARD = new Set(['CAP', 'Custom', 'LGPE', 'Future'
 export const HYPHEN_BASES = ['Ho-Oh', 'Porygon-Z', 'Jangmo-o', 'Hakamo-o', 'Kommo-o', 'Chi-Yu', 'Chien-Pao', 'Ting-Lu',
   'Wo-Chien', 'Nidoran-F', 'Nidoran-M'];
 export const GENERAL_ITEMS = ['Sitrus Berry', 'Leftovers', 'Focus Sash', 'Life Orb', 'Choice Scarf', 'Choice Band', 'Choice Specs',
-  'Assault Vest', 'Clear Amulet', 'Covert Cloak', 'Safety Goggles', 'Rocky Helmet', 'White Herb',
+  'Assault Vest', 'Rocky Helmet', 'White Herb',
   'Mental Herb', 'Lum Berry', 'Expert Belt', 'Weakness Policy', 'Shuca Berry', 'Chople Berry',
   'Black Glasses', 'Mystic Water', 'Charcoal', 'Miracle Seed', 'Magnet', 'Never-Melt Ice', 'Light Clay'];
 export const UTILITY_MOVES = new Set(['protect', 'detect', 'fakeout', 'tailwind', 'trickroom', 'partingshot', 'followme', 'ragepowder',

@@ -23,7 +23,7 @@ const ROLE_NAMES = { fakeout: 'Fake Out', speed: 'speed control', redirect: 'Fol
 const WEATHER_SET = { rain: { ab: 'drizzle', mv: 'raindance' }, sun: { ab: 'drought', mv: 'sunnyday' }, sand: { ab: 'sandstream', mv: 'sandstorm' }, snow: { ab: 'snowwarning', mv: 'snowscape' } };
 const TERRAIN_AB = { electric: 'electricsurge', grassy: 'grassysurge', psychic: 'psychicsurge', misty: 'mistysurge' };
 const SCREEN_MOVES = new Set(['reflect', 'lightscreen', 'auroraveil']);
-const FALLBACK_ITEMS = ['Sitrus Berry', 'Focus Sash', 'Leftovers', 'Lum Berry', 'Life Orb', 'Mental Herb', 'Safety Goggles', 'Covert Cloak',
+const FALLBACK_ITEMS = ['Sitrus Berry', 'Focus Sash', 'Leftovers', 'Lum Berry', 'Life Orb', 'Mental Herb',
   'Shuca Berry', 'Occa Berry', 'Wacan Berry', 'Yache Berry', 'Chople Berry', 'Coba Berry', 'Black Glasses', 'Mystic Water', 'Charcoal', 'Miracle Seed',
   'Quick Claw', 'Scope Lens', 'King\'s Rock', 'Bright Powder', 'White Herb', 'Shell Bell'];
 

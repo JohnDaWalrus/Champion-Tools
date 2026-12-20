@@ -6,7 +6,7 @@ import { resolveSpeciesNames, splitSpeciesList } from '../../shared/speciesList'
 import { canonicalFormat, toId, FORMATS } from './util.js';
 import { normalizeSet } from './showdownText.js';
 
-const FALLBACK_ITEMS = ['Sitrus Berry', 'Leftovers', 'Focus Sash', 'Life Orb', 'Lum Berry', 'Mental Herb', 'Safety Goggles', 'Covert Cloak', 'Shell Bell', 'Quick Claw', 'Scope Lens', 'White Herb'];
+const FALLBACK_ITEMS = ['Sitrus Berry', 'Leftovers', 'Focus Sash', 'Life Orb', 'Lum Berry', 'Mental Herb', 'Shell Bell', 'Quick Claw', 'Scope Lens', 'White Herb'];
 
 const isStone = (dex, item) => { const it = dex.items[toId(item)] || {}; return !!(it.megaEvolves || (it.megaStone && Object.keys(it.megaStone).length)); };
 const prevFormat = (fmt) => fmt.replace(/regmd$/, 'regmc');
