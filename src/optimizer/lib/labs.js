@@ -382,3 +382,64 @@ export function teamVariants(dex, fmt, team, n = 4, seed = 2026) {
   }
   return out;
 }
+
+// ------------------------------------------------------------------ 11. Favorite Pokémon mode (Dec 20, 2026)
+/** Everything a search box needs: legal pool keys (with usage) plus names of Pokémon that exist but aren't legal here. */
+export function favoriteList(dex, fmt) {
+  fmt = canonicalFormat(fmt);
+  const model = synergyModel(dex, fmt);
+  const legalBases = new Set(model.pool.map((k) => toId(dex.baseSpecies(k))));
+  const legal = rank(dex, fmt, model.pool).map((k) => ({ key: k, usage: Math.round(usageOf(dex, fmt, k) * 10) / 10, mega: dex.isMega(k) }));
+  const others = [];
+  for (const [pid, e] of Object.entries(dex.pokedex || {})) {
+    if (!e || (e.num ?? 0) <= 0 || e.forme) continue; // base forms only
+    if (legalBases.has(pid)) continue;
+    others.push(e.name);
+  }
+  return { legal, others: others.sort() };
+}
+
+const WEATHER_FOR = { 'Swift Swim': ['Drizzle', 'rain'], Chlorophyll: ['Drought', 'sun'], 'Solar Power': ['Drought', 'sun'], 'Sand Rush': ['Sand Stream', 'sand'], 'Sand Force': ['Sand Stream', 'sand'], 'Slush Rush': ['Snow Warning', 'snow'] };
+
+/**
+ * Build a team around one favorite Pokémon: it goes in slot 0 (the caller makes it the star, so it's kept and brought
+ * every battle). If its ability wants weather or it's slow and strong, the matching setter joins first; the rest is the
+ * normal ladder-pairing auto-fill. `variant` rotates which partner is picked. Battles happen later in evolution.
+ */
+export function favoriteBuild(dex, fmt, key, { variant = 0 } = {}) {
+  fmt = canonicalFormat(fmt);
+  const model = synergyModel(dex, fmt);
+  const poolKey = model.pool.find((k) => toId(k) === toId(key));
+  if (!poolKey) {
+    const known = dex.pokedex && dex.pokedex[toId(key)];
+    return { team: null, errors: [known ? `${known.name} isn't in Pokémon Champions yet, so it can't be used in this regulation.` : `Couldn't find a Pokémon called "${key}".`] };
+  }
+  const usedItems = new Set(); const avoid = new Set([toId(dex.baseSpecies(poolKey))]);
+  let megaUsed = dex.isMega(poolKey);
+  const core = [forcedSet(dex, fmt, model, poolKey, { usedItems })];
+  const why = [{ species: poolKey, why: 'your favorite: always kept and brought to every battle' }];
+  const pool = model.pool; const bName = (k) => dex.speciesName(dex.baseSpecies(k));
+  let planText = '';
+  const abil = abilitiesOf(dex, poolKey);
+  const wAb = abil.find((a) => WEATHER_FOR[a]);
+  const addOne = (keys, reason, opts = {}) => {
+    const r = pickSeeds(dex, fmt, model, keys, 1, { variant: opts.variant ?? variant, avoid, megaUsed });
+    megaUsed = r.megaUsed;
+    for (const k of r.keys) { core.push(forcedSet(dex, fmt, model, k, { moves: opts.moves || [], usedItems })); why.push({ species: k, why: reason }); }
+    return r.keys;
+  };
+  if (wAb && !abil.some((a) => ['Drizzle', 'Drought', 'Sand Stream', 'Snow Warning'].includes(a))) {
+    const [setAb, w] = WEATHER_FOR[wAb];
+    const s = addOne(pool.filter((k) => abilitiesOf(dex, k).includes(setAb)), `${setAb} sets ${w} for its ${wAb}`);
+    if (s.length) planText = `Lead ${bName(s[0])} and ${bName(poolKey)}.`;
+  } else if (statOf(dex, poolKey, 'spe') <= 55 && Math.max(statOf(dex, poolKey, 'atk'), statOf(dex, poolKey, 'spa')) >= 95 && isDoubles(fmt)) {
+    const setters = pool.filter((k) => !dex.isMega(k) && learns(dex, k, 'trickroom') && statOf(dex, k, 'hp') + statOf(dex, k, 'def') + statOf(dex, k, 'spd') >= 250);
+    const s = addOne(setters, `sets Trick Room so your slow ${bName(poolKey)} moves first`, { moves: ['Trick Room'] });
+    if (s.length) planText = `Turn 1 ${bName(s[0])} uses Trick Room.`;
+  } else if (variant > 0) {
+    // "Try another": seed a different strong partner so the auto-fill goes a different way
+    addOne(pool.filter((k) => Math.max(statOf(dex, k, 'atk'), statOf(dex, k, 'spa')) >= 95), 'a strong partner to try (Try another)', { variant: variant - 1 });
+  }
+  const t = finishTeam(dex, fmt, core, planText, `${bName(poolKey)} team`);
+  return { team: { name: t.name, format_id: t.format_id, pokemon: t.pokemon, game_plan: t.game_plan }, favorite: poolKey, core: why, added: t.added, plan_text: planText, errors: t.errors };
+}

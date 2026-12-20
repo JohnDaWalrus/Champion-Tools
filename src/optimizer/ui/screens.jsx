@@ -250,6 +250,16 @@ export function ResultView({ result, onApply, onBack, onCopy, onUseMix, onCopyTe
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <div className="text-xs font-bold uppercase tracking-wider text-lav-500">{result.status === 'interrupted' ? `Interrupted after ${result.generations_run} generations (the page was closed)` : result.stopped_early ? `Stopped after ${result.generations_run} generations` : `Finished ${result.generations_run} generations`}</div>
+            {result.favorite && !result.nemesis && result.after_win_rate != null && (() => {
+              const evoBetter = (result.after_win_rate ?? 0) >= (result.before_win_rate ?? 0);
+              const best = evoBetter ? result.after_win_rate : result.before_win_rate;
+              return (
+                <div className="mb-1 rounded-2xl bg-fuchsia-50 border border-fuchsia-200 px-3 py-2 text-fuchsia-900" data-testid="favorite-result">
+                  <div className="text-lg font-black">Best we found with {result.favorite}: {best}% vs the meta</div>
+                  <div className="text-xs">{evoBetter ? 'The evolved team' : 'The starting team (evolving didn\'t beat it)'}, {result.partial ? 'unfinished run, so these are live numbers, not the fair end test.' : `on the same ${result.validation_games || ''} fair-test battles for both.`} {best < 40 ? 'Honest take: it struggles against the meta.' : best < 55 ? 'Honest take: playable, around even with the meta.' : 'Honest take: it holds up well against the meta.'}</div>
+                </div>
+              );
+            })()}
             {result.nemesis && result.nemesis.vs_team ? (
               <div data-testid="nemesis-result">
                 <div className="text-2xl sm:text-3xl font-black text-lav-950">

@@ -21,7 +21,7 @@ import { synergyModel } from './lib/synergy.js';
 import { validateTeam } from './lib/changes.js';
 import { teamFromSpeciesList } from './lib/speciesFill.js';
 import { looksLikeSpeciesList } from '../shared/speciesList';
-import { STYLES, buildFromScratch, findGimmick, gimmickTeam, teamVariants } from './lib/labs.js';
+import { STYLES, buildFromScratch, findGimmick, gimmickTeam, teamVariants, favoriteList, favoriteBuild } from './lib/labs.js';
 import { scoutUser, scoutedTeamText, sampleDay, trendTable, dayOf, addDays, TRENDS_FORMAT } from './lib/scout.js';
 
 export class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
@@ -205,6 +205,7 @@ async function runJob(job, rules) {
       status: result.stopped_early ? 'stopped' : 'completed', settings: job.view().settings });
     result.best_team_view = monsView(dex, result.best_team, req.team.format_id);
     result.original_team_view = monsView(dex, result.original_team, req.team.format_id);
+    if (job.favorite) result.favorite = job.favorite;
     job.result = result;
     await storage.saveRun(result, summarize(result));
     await db.del(C.checkpoint, job.id);
@@ -774,6 +775,21 @@ export const backend = {
   },
   // ---------------------------------------------------------------- Tools tab (Dec 20, 2026)
   async labsStyles() { return { styles: Object.entries(STYLES).map(([id, v]) => ({ id, label: v.label, blurb: v.blurb })) }; },
+  /** Favorite Pokémon mode: searchable legal list + names that exist but aren't in this regulation. */
+  async favoriteList(formatId = DEFAULT_FORMAT) {
+    const fmt = fmtOf(formatId); const dex = await needUsage(fmt);
+    const r = favoriteList(dex, fmt);
+    return { legal: r.legal.map((x) => ({ ...x, sprite: spriteUrl(x.key) })), others: r.others };
+  },
+  /** Favorite Pokémon mode: a legal team built around one Pokémon (slot 0 = the favorite; evolution keeps it as the star). */
+  async favoriteBuild(key, formatId = DEFAULT_FORMAT, variant = 0) {
+    const fmt = fmtOf(formatId); const dex = await needUsage(fmt);
+    const r = favoriteBuild(dex, fmt, key, { variant: Number(variant) || 0 });
+    if (!r.team) throw err(400, r.errors[0]);
+    const view = teamView(dex, { ...r.team, pokemon: r.team.pokemon.map(monToSet) });
+    view.game_plan = r.team.game_plan || null;
+    return { team: view, favorite: r.favorite, core: r.core, added: r.added, plan_text: r.plan_text, errors: r.errors };
+  },
   /** Team from scratch: a legal starting team for a style (no battles yet; evolution does the testing). */
   async scratchBuild(style, formatId = DEFAULT_FORMAT, text = '', variant = 0) {
     const fmt = fmtOf(formatId); const dex = await needUsage(fmt);
@@ -946,6 +962,7 @@ export const backend = {
       job.nemesis = { name, pokemon: nemMons, opponents, keep_meta: !!body.nemesis.keep_meta, mode: body.nemesis.mode || 'tweak' };
     }
     job.origin = body.origin || null;
+    job.favorite = body.favorite ? String(body.favorite) : null;
     S.jobs.set(job.id, job);
     job.promise = runJob(job, rules);
     return job.view();

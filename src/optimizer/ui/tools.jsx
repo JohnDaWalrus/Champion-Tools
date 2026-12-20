@@ -6,6 +6,7 @@ import { api, plainTeam } from './api.js';
 import { Button, Card, ErrorBox, Sprite, Spinner, TeamSprites } from './ui.jsx';
 
 export const TOOLS = [
+  ['favorite', 'Favorite Pokémon', 'Best team around the one you love'],
   ['scratch', 'Build from scratch', 'Pick a style, get a legal team, evolve it'],
   ['gimmick', 'Gimmick finder', 'Who can pull off a combo, battle-tested'],
   ['nemesis', 'Beat a team', 'Paste the team that beat you'],
@@ -79,6 +80,83 @@ function SetList({ mons }) {
 }
 
 const pct = (x) => (x === null || x === undefined ? '–' : `${x}%`);
+
+// ---------------------------------------------------------------- 11. Favorite Pokémon mode
+const normName = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+function Favorite({ formatId, settings, onEvolve, onUseTeam, startBusy }) {
+  const [list, setList] = useState(null);
+  const [q, setQ] = useState('');
+  const [pick, setPick] = useState(null);
+  const [variant, setVariant] = useState(0);
+  const [res, setRes] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  useEffect(() => { api.favoriteList(formatId).then(setList).catch(setErr); }, [formatId]);
+  const nq = normName(q);
+  const matches = useMemo(() => {
+    if (!list) return [];
+    if (!nq) return list.legal.slice(0, 12);
+    return list.legal.filter((x) => normName(x.key).includes(nq) || normName(x.key.replace(/-Mega(-[XY])?$/, '')).includes(nq)).slice(0, 24);
+  }, [list, nq]);
+  const notIn = useMemo(() => (!list || nq.length < 3 ? [] : list.others.filter((n) => normName(n).startsWith(nq)).slice(0, 3)), [list, nq]);
+  const build = async (key, v = 0) => {
+    setPick(key); setVariant(v); setBusy(true); setErr(null);
+    try { setRes(await api.favoriteBuild(key, formatId, v)); } catch (e) { setErr(e); setRes(null); }
+    setBusy(false);
+  };
+  return (
+    <div className="space-y-3">
+      {!res && (
+        <>
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search a Pokémon (e.g. Garchomp)" data-testid="fav-search"
+            className="w-full rounded-2xl border border-lav-200 bg-white px-4 py-3 text-base text-lav-950" />
+          {!list && !err && <div className="text-sm text-lav-600"><Spinner /> Loading the Pokémon list…</div>}
+          {notIn.length > 0 && (
+            <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3 text-sm text-amber-900" data-testid="fav-not-in">
+              {notIn.join(', ')} {notIn.length > 1 ? "aren't" : "isn't"} in Pokémon Champions yet, so {notIn.length > 1 ? 'they' : 'it'} can't be used in this regulation. If {notIn.length > 1 ? 'they get' : 'it gets'} added, this will work for {notIn.length > 1 ? 'them' : 'it'} too.
+            </div>
+          )}
+          {list && nq && !matches.length && !notIn.length && <div className="text-sm text-lav-600">No legal Pokémon match “{q}”.</div>}
+          <div className="grid grid-cols-2 gap-2" data-testid="fav-list">
+            {matches.map((x) => (
+              <button key={x.key} onClick={() => build(x.key, 0)} disabled={busy}
+                className="flex items-center gap-2 rounded-2xl border border-lav-200 bg-white p-2 text-left min-h-[52px] min-w-0">
+                <Sprite species={x.key} size={36} />
+                <div className="min-w-0"><div className="text-sm font-bold text-lav-950 truncate">{x.key}</div><div className="text-[11px] text-lav-600">{x.mega ? `Mega · species on ${x.usage}% of teams` : x.usage ? `on ${x.usage}% of teams` : 'rarely used'}</div></div>
+              </button>
+            ))}
+          </div>
+          {!nq && list && <div className="text-xs text-lav-500">Showing the most-used first. {list.legal.length} Pokémon are legal in this regulation.</div>}
+        </>
+      )}
+      {busy && <Progress p={{ done: 0, total: 0 }} label={`Building a team around ${pick}`} />}
+      <ErrorBox error={err} />
+      {res && (
+        <Card data-testid="fav-result">
+          <div className="text-xs font-bold uppercase tracking-wider text-lav-500">Starting team around {res.favorite}</div>
+          <TeamSprites mons={res.team.pokemon} size={48} names className="mt-1" />
+          {(res.errors || []).length > 0 && <div className="text-sm text-rose-600 mt-2">{res.errors.join(' ')}</div>}
+          <div className="mt-3">
+            <EvolveControls settings={settings} busy={startBusy} label={`Find the best ${res.favorite} team`} onStart={(cfg) => onEvolve(res.team, cfg, null, { favorite: res.favorite })} />
+          </div>
+          <div className="text-xs text-lav-600 mt-2">{res.favorite} stays on the team and is brought to every battle. Everything else can change. The result shows the real win rate vs the meta.</div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button kind="white" onClick={() => build(pick, variant + 1)} disabled={busy}>Try another start</Button>
+            <Button kind="white" onClick={() => onUseTeam(res.team)}>Use as my team</Button>
+            <Button kind="white" onClick={() => { setRes(null); setPick(null); }}>Pick a different Pokémon</Button>
+          </div>
+          <div className="mt-3 text-sm text-lav-800 space-y-1">
+            {res.core.map((c, i) => <div key={i}><b>{c.species}</b>: {c.why}</div>)}
+            {(res.added || []).length > 0 && <div className="text-xs text-lav-600">Rest filled with what ladder players pair with them: {res.added.map((a) => a.species).join(', ')}.</div>}
+            {res.plan_text && <div className="text-xs text-lav-600">Game plan used in battles: “{res.plan_text}”</div>}
+          </div>
+          <div className="text-xs text-lav-500 mt-2">No win rate yet: it hasn't battled.</div>
+          <details className="mt-2"><summary className="text-xs font-semibold text-violet-700">Sets</summary><div className="mt-2"><SetList mons={res.team.pokemon} /></div></details>
+        </Card>
+      )}
+    </div>
+  );
+}
 
 // ---------------------------------------------------------------- 1. Build from scratch
 function Scratch({ formatId, settings, onEvolve, onUseTeam, startBusy }) {
@@ -559,6 +637,7 @@ export function ToolsTab({ team, formatId, settings, onEvolve, onUseTeam, onSend
         </div>
       )}
       <ErrorBox error={startError} />
+      {tool === 'favorite' && <Favorite formatId={formatId} settings={settings} onEvolve={onEvolve} onUseTeam={onUseTeam} startBusy={startBusy} />}
       {tool === 'scratch' && <Scratch formatId={formatId} settings={settings} onEvolve={onEvolve} onUseTeam={onUseTeam} startBusy={startBusy} />}
       {tool === 'gimmick' && <Gimmick formatId={formatId} settings={settings} onEvolve={onEvolve} onUseTeam={onUseTeam} onSendCoach={onSendCoach} startBusy={startBusy} />}
       {tool === 'nemesis' && <Nemesis team={team} formatId={formatId} settings={settings} onEvolve={onEvolve} startBusy={startBusy} preset={nemPreset} />}

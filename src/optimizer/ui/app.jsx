@@ -308,13 +308,16 @@ export function App({ initial = {}, active: tabActive = true }) {
     setStarting(false);
   };
   // Tools tab: evolve a given team (from scratch / gimmick / nemesis) without changing the current team first
-  const startTools = async (t, cfg, nemesis = null) => {
+  const startTools = async (t, cfg, nemesis = null, opts = {}) => {
     setStarting(true); setStartError(null);
     try {
       const { quickFill: _qf, ...evoSettings } = settings;
       const pt = plainTeam(t);
       const name = nemesis ? `${pt.name || 'Team'} vs ${nemesis.name}` : pt.name;
-      const j = await api.startEvolve({ team: { ...pt, name }, rules: emptyRules(pt.pokemon.length), star: null, ...evoSettings, ...cfg, use_game_plan: true, origin: 'tools', nemesis });
+      const rules = emptyRules(pt.pokemon.length);
+      // Favorite Pokémon mode: slot 0 is the favorite, kept (never swapped) and the star (brought every battle)
+      if (opts.favorite && rules[0]) rules[0].keep = true;
+      const j = await api.startEvolve({ team: { ...pt, name }, rules, star: opts.favorite ? 0 : null, ...evoSettings, ...cfg, use_game_plan: true, origin: opts.favorite ? 'favorite' : 'tools', favorite: opts.favorite || null, nemesis });
       setJob(j); setView('run');
     } catch (e) { setStartError(e); }
     setStarting(false);
@@ -441,7 +444,7 @@ export function App({ initial = {}, active: tabActive = true }) {
         <textarea readOnly value={copyText || ''} rows={14} className="w-full font-mono text-xs rounded-2xl border border-lav-200 p-3" onFocus={(e) => e.target.select()} />
       </Modal>
       {toast && (
-        <div className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 rounded-full px-5 py-2.5 text-sm font-semibold shadow-lg ${toast.kind === 'error' ? 'bg-rose-600 text-white' : 'bg-lav-950 text-white'}`}>{toast.msg}</div>
+        <div className={`toast-lift fixed bottom-5 left-1/2 -translate-x-1/2 z-50 rounded-full px-5 py-2.5 text-sm font-semibold shadow-lg ${toast.kind === 'error' ? 'bg-rose-600 text-white' : 'bg-lav-950 text-white'}`}>{toast.msg}</div>
       )}
     </div>
   );

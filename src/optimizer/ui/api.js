@@ -51,6 +51,8 @@ export const api = {
   deleteRun: call('deleteRun'),
   labsStyles: call('labsStyles'),
   scratchBuild: call('scratchBuild'),
+  favoriteList: call('favoriteList'),
+  favoriteBuild: call('favoriteBuild'),
   gimmickFind: call('gimmickFind'),
   gimmickTest: call('gimmickTest'),
   labProgress: call('labProgress'),

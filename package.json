@@ -10,8 +10,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "prebuild": "node tools/make-icons.mjs && node tools/apply-branding.mjs",
-    "predev": "node tools/make-icons.mjs && node tools/apply-branding.mjs",
+    "prebuild": "node tools/make-icons.mjs && node tools/apply-branding.mjs && node tools/theme/build-theme.mjs",
+    "predev": "node tools/make-icons.mjs && node tools/apply-branding.mjs && node tools/theme/build-theme.mjs",
     "push-list": "node tools/push-list.mjs"
   },
   "dependencies": {

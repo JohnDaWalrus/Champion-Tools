@@ -1,0 +1,83 @@
+/* Site-wide theme + Big buttons (Dec 20, 2026). Classes on <html> come from src/shared/uiPrefs.ts:
+   ui-dark / ui-light (Light / Dark / Match phone) and ui-big (bigger tap targets for one-handed phone use).
+   Colour-utility overrides are generated into theme.gen.css by tools/theme/build-theme.mjs. */
+
+html.ui-switching *, html.ui-switching *::before, html.ui-switching *::after { transition: none !important; }
+
+/* ---------- page backgrounds */
+html.ui-dark.theme-optimizer body { color: #ece6fd; background: radial-gradient(1200px 600px at 50% -200px, #2a1f4d 0%, rgba(15,11,29,0) 70%), #0f0b1d; }
+html.ui-light.theme-coach body { color: #142230; background: radial-gradient(1200px 600px at 10% -10%, #dfe9ff 0%, transparent 60%), radial-gradient(900px 500px at 110% 0%, #fbe4f1 0%, transparent 55%), #f3f6fc; }
+html.ui-light.theme-coach { color-scheme: light; }
+html.ui-dark .app-optimizer, html.ui-dark .app-data { color: #ece6fd; color-scheme: dark; }
+
+/* form controls without their own colour classes */
+html.ui-dark .app-optimizer :is(input:not([type=checkbox]):not([type=radio]):not([type=range]), select, textarea),
+html.ui-dark .app-data :is(input:not([type=checkbox]):not([type=radio]), select, textarea) { background-color: #1d172e; color: #ece6fd; border-color: #3b3159; }
+html.ui-dark .app-optimizer :is(input, textarea)::placeholder { color: #8f86b3; }
+html.ui-dark .app-optimizer option { background: #1d172e; color: #ece6fd; }
+html.ui-dark .app-optimizer details > summary { color: inherit; }
+
+/* ---------- Battle Coach in light mode: its component classes */
+html.ui-light .app-coach { color: #142230; color-scheme: light; }
+html.ui-light .app-coach .panel { background-color: rgb(255 255 255 / 0.92); border-color: #cfd8ea; box-shadow: 0 1px 3px rgb(15 23 42 / 0.08); }
+html.ui-light .app-coach .panel-title { color: #0e7490; }
+html.ui-light .app-coach .btn { background-color: #ffffff; border-color: #c3cde3; color: #142230; }
+html.ui-light .app-coach .btn:hover { border-color: #0891b2; color: #0b1020; }
+html.ui-light .app-coach .btn-primary { color: #ffffff; border-color: #0891b2; background-image: linear-gradient(to right, #0e7490, #a21caf); box-shadow: none; }
+html.ui-light .app-coach .btn-primary:hover { color: #ffffff; }
+html.ui-light .app-coach .btn-danger { color: #be123c; border-color: #fda4af; }
+html.ui-light .app-coach .input { background-color: #ffffff; border-color: #c3cde3; color: #142230; }
+html.ui-light .app-coach .input::placeholder { color: #64748b; }
+html.ui-light .app-coach .label { color: #475569; }
+html.ui-light .app-coach .tab { color: #334155; }
+html.ui-light .app-coach .tab:hover { color: #0b1020; }
+html.ui-light .app-coach .tab-active { background-color: #e0f2fe; color: #0b1020; box-shadow: 0 0 0 1px #7dd3fc; }
+html.ui-light .app-coach :focus-visible { outline-color: #0e7490; }
+html.ui-light .app-coach .shadow-glow { box-shadow: 0 0 0 1px rgb(14 116 144 / 0.35); }
+html.ui-light .app-coach option { background: #ffffff; color: #142230; }
+/* white text that sits on a coloured (gradient / solid accent) fill stays white */
+html.ui-light .app-coach :is(.btn-primary, [class*="bg-gradient-to"], [class*="bg-cyan-6"], [class*="bg-cyan-7"], [class*="bg-fuchsia-6"], [class*="bg-emerald-6"], [class*="bg-rose-6"], [class*="bg-violet-6"], [class*="bg-sky-6"]) .text-white,
+html.ui-light .app-coach :is(.btn-primary, [class*="bg-gradient-to"], [class*="bg-cyan-6"], [class*="bg-cyan-7"], [class*="bg-fuchsia-6"], [class*="bg-emerald-6"], [class*="bg-rose-6"], [class*="bg-violet-6"], [class*="bg-sky-6"]).text-white { color: #ffffff; }
+/* the Coach's Do-this card is only lightly tinted (gradient at 15%): its white headline text must turn dark in Light */
+html.ui-light .app-coach [data-testid=do-this] .text-white:not(.btn-primary):not([class*="bg-"]) { color: rgb(15 23 42); }
+
+/* ---------- shell header */
+.shell-nav { border-bottom-width: 1px; }
+html.ui-light .shell-nav { background: rgb(255 255 255 / 0.85); border-color: #ddd3fb; color: #2d2550; }
+html.ui-dark .shell-nav { background: rgb(15 11 29 / 0.88); border-color: #2f2650; color: #ece6fd; }
+.shell-tab-on { background: #6e62a8; color: #fff; }
+html.ui-dark .shell-tab-on { background: #8b7fc4; color: #0f0b1d; }
+.shell-tab-off:hover { background: rgb(110 98 168 / 0.15); }
+.shell-brand { color: #6e62a8; }
+html.ui-dark .shell-brand { color: #c6b7f5; }
+.look-pop { background: #fff; color: #1f1633; border: 1px solid #ddd3fb; }
+html.ui-dark .look-pop { background: #1d172e; color: #ece6fd; border-color: #3b3159; }
+.look-opt { border: 1px solid #ddd3fb; }
+html.ui-dark .look-opt { border-color: #3b3159; }
+.look-opt-on { background: #6e62a8; color: #fff; border-color: #6e62a8; }
+html.ui-dark .look-opt-on { background: #8b7fc4; color: #0f0b1d; border-color: #8b7fc4; }
+
+/* ---------- Big buttons (one-handed phone use): 44px+ tap targets, slightly larger small text on controls */
+html.ui-big :is(.app-optimizer, .app-data, .app-coach, .shell-nav) :is(button, select, [role=button], summary, .btn, .tab) { min-height: 44px; }
+html.ui-big :is(.app-optimizer, .app-data, .app-coach) :is(input:not([type=checkbox]):not([type=radio]):not([type=range]), .input) { min-height: 44px; }
+html.ui-big :is(.app-optimizer, .app-data, .app-coach) button.text-xs, html.ui-big :is(.app-optimizer, .app-data, .app-coach) button .text-xs { font-size: 0.8125rem; }
+html.ui-big :is(.app-optimizer, .app-data, .app-coach) input[type=checkbox], html.ui-big :is(.app-optimizer, .app-data, .app-coach) input[type=radio] { width: 1.35rem; height: 1.35rem; }
+html.ui-big .shell-tab { padding-top: 0.6rem; padding-bottom: 0.6rem; font-size: 0.95rem; }
+/* tiny inline icon/sprite buttons inside text rows keep their size but get a bigger invisible hit area */
+html.ui-big :is(.app-optimizer, .app-coach) button.tap-small { min-height: 0; position: relative; }
+
+/* app switcher moves to the bottom (thumb zone) on phones when Big buttons is on */
+@media (max-width: 639px) {
+  html.ui-big .shell-nav { position: fixed; top: auto; bottom: 0; left: 0; right: 0; border-bottom-width: 0; border-top-width: 1px; padding-bottom: calc(0.375rem + env(safe-area-inset-bottom)); justify-content: space-around; }
+  html.ui-big .shell-nav .shell-tab { flex: 1 1 0; text-align: center; padding-left: 0.25rem; padding-right: 0.25rem; }
+  html.ui-big body { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
+  html.ui-big .toast-lift { bottom: calc(80px + env(safe-area-inset-bottom)) !important; }
+}
+.look-pop-pos { top: 56px; }
+@media (max-width: 639px) {
+  html.ui-big .look-pop-pos { top: auto; bottom: calc(76px + env(safe-area-inset-bottom)); }
+  html.ui-big .shell-nav .look-btn { flex: 0 0 auto; }
+  html.ui-big .bottom-lift { bottom: calc(72px + env(safe-area-inset-bottom)) !important; }
+  /* the Coach's sticky ANALYZE bar sits just above the bottom app switcher (thumb zone) instead of under it */
+  html.ui-big .app-coach [data-testid=analyze-bar] { bottom: calc(64px + env(safe-area-inset-bottom)); }
+}
