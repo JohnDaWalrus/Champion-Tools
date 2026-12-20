@@ -13,6 +13,9 @@ export interface SharedTeam {
   from: 'optimizer' | 'coach';
   /** The Optimizer's game plan leads / bring, as species names (when the team has a plan) */
   plan?: { lead: string[]; bring?: string[] };
+  /** Showdown text / species line of an opponent team to load as "Their team" (Tools → Scout a player) */
+  opponent?: string;
+  opponentName?: string;
   sent: number;
 }
 

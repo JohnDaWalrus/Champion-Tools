@@ -52,8 +52,9 @@ function PickGrid({ sets, picked, max, leads, onChange, label }: { sets: Pokemon
 export function NewBattle({ onCreated }: { onCreated: (s: Session) => void }) {
   const regs = useQuery({ queryKey: ['regs'], queryFn: api.regulations });
   const { incoming, setIncoming } = useCoach();
-  const [fromOpt] = useState(incoming);
-  useEffect(() => { if (incoming) { setRegId(regulationForShared(incoming)); setIncoming(null); } }, [incoming]); // eslint-disable-line
+  const [fromOpt, setFromOpt] = useState(incoming);
+  // the bridge reads IndexedDB asynchronously, so the team can arrive after this page has mounted: take it then too
+  useEffect(() => { if (incoming) { setFromOpt(incoming); setRegId(regulationForShared(incoming)); setIncoming(null); } }, [incoming]); // eslint-disable-line
   const teams = useQuery({ queryKey: ['teams'], queryFn: () => api.teams() });
   const [regId, setRegId] = useState<string>('');
   const reg: Regulation | undefined = regs.data?.regulations.find(r => r.id === (regId || regs.data?.default));
@@ -120,14 +121,15 @@ export function NewBattle({ onCreated }: { onCreated: (s: Session) => void }) {
       {step === 0 && (
         <section className="panel space-y-2" aria-label="Your team">
           <h2 className="font-display text-xl font-bold">Your team</h2>
-          {fromOpt && !mineTeamId && <div className="rounded border border-neon-cyan/40 bg-neon-cyan/10 p-2 text-xs text-slate-200" role="status">Got “{fromOpt.name}” from the Optimizer.</div>}
+          {fromOpt && fromOpt.showdown && !mineTeamId && <div className="rounded border border-neon-cyan/40 bg-neon-cyan/10 p-2 text-xs text-slate-200" role="status">Got “{fromOpt.name}” from the Optimizer.</div>}
           {savedMine.length > 0 && (
             <label className="block text-xs"><span className="label">Saved team</span>
               <select className="input" value={mineTeamId ?? ''} onChange={e => { const t = savedMine.find(x => x.id === Number(e.target.value)); setMineTeamId(t ? t.id : null); setMine(t ? t.sets : null); resetPick(); }}>
                 <option value="">— paste instead —</option>{savedMine.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
               </select></label>
           )}
-          {!mineTeamId && <TeamImport key={`${reg.id}:${fromOpt ? fromOpt.sent : 0}`} regulationId={reg.id} label="My team" fillDefaults initialText={fromOpt?.showdown || ''} autoImport={!!fromOpt} onParsed={(r: ParseResponse) => { setMine(r.valid ? r.sets : null); resetPick(); }} />}
+          {!mineTeamId && <TeamImport key={`${reg.id}:${fromOpt ? fromOpt.sent : 0}`} regulationId={reg.id} label="My team" fillDefaults initialText={fromOpt?.showdown || ''} autoImport={!!fromOpt && !!fromOpt.showdown} onParsed={(r: ParseResponse) => { setMine(r.valid ? r.sets : null); resetPick(); }} />}
+          {fromOpt?.opponent && <div className="rounded border border-fuchsia-500/40 bg-fuchsia-500/10 p-2 text-xs text-slate-200" role="status" data-testid="opp-from-opt">“{fromOpt.opponentName || 'Scouted team'}” is loaded as their team in the next step.</div>}
           {mineTeamId && mine && <SpriteRow sets={mine} />}
           <button className="btn btn-primary w-full py-3" disabled={!mine} onClick={() => next(1)}>Next: their team →</button>
         </section>
@@ -138,7 +140,7 @@ export function NewBattle({ onCreated }: { onCreated: (s: Session) => void }) {
           <h2 className="font-display text-xl font-bold">Their team</h2>
           <p className="text-xs text-slate-400">Paste the team preview line, e.g. <span className="font-mono">Absol / Empoleon / Rillaboom / …</span>, or their full sets.</p>
           {oppMode === 'paste' && (<>
-            <TeamImport regulationId={reg.id} label="Opponent team" allowIllegal onParsed={(r) => { setOpp(r.parseErrors.length || !r.sets.length ? null : r.sets); setOppGuessed(!!r.guessed); if (r.guessed) setOts(false); setOppLead([]); setOppBack([]); }} />
+            <TeamImport key={`opp:${fromOpt ? fromOpt.sent : 0}`} regulationId={reg.id} label="Opponent team" allowIllegal initialText={fromOpt?.opponent || ''} autoImport={!!fromOpt?.opponent} onParsed={(r) => { setOpp(r.parseErrors.length || !r.sets.length ? null : r.sets); setOppGuessed(!!r.guessed); if (r.guessed) setOts(false); setOppLead([]); setOppBack([]); }} />
             {opp && !oppGuessed && <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={ots} onChange={e => setOts(e.target.checked)} />These are their real sets (open team sheet)</label>}
           </>)}
           {oppMode === 'saved' && (<>

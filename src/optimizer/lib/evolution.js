@@ -60,6 +60,8 @@ export class Evolution {
     this.seed0 = o.seed ?? 2026;
     if (this.variety === 'meta') { this.meta = buildMetaTeams(this.dex, this.fmt); this.gauntlet = null; }
     else { this.gauntletFixed = buildGauntlet(this.dex, this.fmt, { variety: this.variety, seed: this.seed0 }); this.gauntlet = this.gauntletFixed; this.meta = this.gauntlet.teams; }
+    // custom opponent list (Counter my nemesis: the team that beat you + variants of it, optionally + the meta teams)
+    if (o.opponents && o.opponents.length) { this.meta = o.opponents.map((t, i) => ({ name: t.name || `Opponent ${i + 1}`, tier: t.tier || 'meta', source: t.source ?? null, pokemon: t.pokemon })); this.gauntlet = null; this.gauntletFixed = null; this.variety = 'custom'; }
     if (!this.meta.length) throw new Error("No meta teams: ladder usage data hasn't loaded. Check the data status banner and try again.");
     this.battles_done = 0; this.history = []; this.log_lines = [];
     this.onTeam = o.onTeam || null; // test hook: every generated team

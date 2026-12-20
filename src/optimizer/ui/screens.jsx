@@ -237,6 +237,7 @@ function Stat({ label, value, sub, accent }) {
 }
 
 // ---------------------------------------------------------------- results
+const pts = (d) => { const v = Math.round(d * 10) / 10; return `${v >= 0 ? '+' : ''}${v} pts`; };
 export function ResultView({ result, onApply, onBack, onCopy, onUseMix, onCopyText, initialApplied = null, onSendCoach = null }) {
   const [replay, setReplay] = useState(null);
   const before = result.original_team_view || result.original_team;
@@ -249,15 +250,31 @@ export function ResultView({ result, onApply, onBack, onCopy, onUseMix, onCopyTe
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <div className="text-xs font-bold uppercase tracking-wider text-lav-500">{result.status === 'interrupted' ? `Interrupted after ${result.generations_run} generations (the page was closed)` : result.stopped_early ? `Stopped after ${result.generations_run} generations` : `Finished ${result.generations_run} generations`}</div>
+            {result.nemesis && result.nemesis.vs_team ? (
+              <div data-testid="nemesis-result">
+                <div className="text-2xl sm:text-3xl font-black text-lav-950">
+                  Win rate vs {result.nemesis.name} {result.nemesis.vs_team.before}% → <span className="text-fuchsia-600">{result.nemesis.vs_team.after}%</span>
+                </div>
+                <div className="text-sm text-lav-700 mt-1">{result.nemesis.vs_meta.after < result.nemesis.vs_meta.before ? "Cost vs the meta" : "Vs the meta"}: <b>{result.nemesis.vs_meta.before}% → {result.nemesis.vs_meta.after}%</b> ({pts(result.nemesis.vs_meta.after - result.nemesis.vs_meta.before)})</div>
+                <div className="text-xs text-lav-500 mt-1">Same {result.nemesis.vs_team.games} battles vs that exact team and {result.nemesis.vs_meta.games} vs the 8 meta teams for both versions. Trained against it + 3 variants{result.nemesis.keep_meta ? ' + the meta teams' : ''}.</div>
+              </div>
+            ) : (
             <div className="text-2xl sm:text-3xl font-black text-lav-950">
-              Win rate vs the current meta {result.before_win_rate}% → <span className="text-fuchsia-600">{result.after_win_rate}%</span>
+              {result.nemesis ? 'Win rate in training' : 'Win rate vs the current meta'} {result.before_win_rate}% → <span className="text-fuchsia-600">{result.after_win_rate}%</span>
             </div>
-            {result.partial ? <div className="text-sm text-amber-700 mt-1">This run didn't finish, so these are the live numbers from its last saved generation (not the fair end-of-run test). Re-test the evolved team below or run a new evolution.</div> : <div className="text-sm text-lav-600 mt-1">Measured on the same {result.validation_games} battles for both teams (fresh battles, not the ones used to evolve).</div>}
+            )}
+            {result.nemesis && result.nemesis.error && <div className="text-sm text-amber-700 mt-1">The final check vs that team failed: {result.nemesis.error}</div>}
+            {result.nemesis ? null : result.partial ? <div className="text-sm text-amber-700 mt-1">This run didn't finish, so these are the live numbers from its last saved generation (not the fair end-of-run test). Re-test the evolved team below or run a new evolution.</div> : <div className="text-sm text-lav-600 mt-1">Measured on the same {result.validation_games} battles for both teams (fresh battles, not the ones used to evolve).</div>}
           </div>
-          <div className={`rounded-3xl px-5 py-3 text-center ${gain >= 0 ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'}`}>
+          {(() => { const ng = result.nemesis && result.nemesis.vs_team ? Math.round((result.nemesis.vs_team.after - result.nemesis.vs_team.before) * 10) / 10 : null; return ng === null ? null : (
+            <div className={`rounded-3xl px-5 py-3 text-center ${ng >= 0 ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'}`}>
+              <div className="text-3xl font-black">{ng >= 0 ? '+' : ''}{ng} pts</div>
+              <div className="text-xs font-semibold">vs that team</div>
+            </div>); })()}
+          {!(result.nemesis && result.nemesis.vs_team) && <div className={`rounded-3xl px-5 py-3 text-center ${gain >= 0 ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'}`}>
             <div className="text-3xl font-black">{gain >= 0 ? '+' : ''}{gain ?? 0} pts</div>
             <div className="text-xs font-semibold">{gain > 0 ? 'better' : gain === 0 ? 'no change' : 'your original was better'}</div>
-          </div>
+          </div>}
         </div>
         <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] items-center gap-3 mt-6">
           <div className="rounded-2xl bg-lav-50 p-3"><div className="text-xs font-semibold text-lav-600 mb-1">Before</div><TeamSprites mons={before} size={52} names /></div>
@@ -275,7 +292,7 @@ export function ResultView({ result, onApply, onBack, onCopy, onUseMix, onCopyTe
             {result.niche_report.text}
           </div>
         )}
-        {gain < 0 && <div className="mt-3 text-sm text-rose-600">The evolved team did worse on the fair test, so keeping your original is the better call. Try more generations or fewer limits.</div>}
+        {gain < 0 && !result.nemesis && <div className="mt-3 text-sm text-rose-600">The evolved team did worse on the fair test, so keeping your original is the better call. Try more generations or fewer limits.</div>}
       </div>
 
       {(result.per_tier || []).length > 0 && <TierRates tiers={result.per_tier} worst={result.worst_matchups} testid="result-tiers" />}

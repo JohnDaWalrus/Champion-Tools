@@ -49,6 +49,16 @@ export const api = {
   runs: call('runs'),
   run: call('run'),
   deleteRun: call('deleteRun'),
+  labsStyles: call('labsStyles'),
+  scratchBuild: call('scratchBuild'),
+  gimmickFind: call('gimmickFind'),
+  gimmickTest: call('gimmickTest'),
+  labProgress: call('labProgress'),
+  nemesisPrep: call('nemesisPrep'),
+  nemesisScreen: call('nemesisScreen'),
+  scout: call('scout'),
+  trends: call('trends'),
+  teamCard: call('teamCard'),
 };
 
 export const STATS = [

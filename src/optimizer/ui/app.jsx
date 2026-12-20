@@ -11,9 +11,10 @@ import { AnalysisPanel } from './analysis.jsx';
 import { MetaTab } from './meta.jsx';
 import { FormatInfo, PlayTab } from './round4.jsx';
 import { AutoFillCard } from './autofill.jsx';
+import { ToolsTab } from './tools.jsx';
 
 const EMPTY_TEAM = { name: 'My Team', format_id: 'vgc_regmd', pokemon: [] };
-const NAV = [['home', 'Evolve'], ['builder', 'Team builder'], ['analysis', 'Analysis'], ['meta', 'Meta'], ['play', 'Play']];
+const NAV = [['home', 'Evolve'], ['builder', 'Team builder'], ['analysis', 'Analysis'], ['meta', 'Meta'], ['play', 'Play'], ['tools', 'Tools']];
 // Old saved format ids from v3 -> the current regulation
 const FORMAT_MIGRATE = { champions_doubles: 'vgc_regmd', champions_singles: 'bss_regmd' };
 const migrateTeam = (t) => (t && FORMAT_MIGRATE[t.format_id] ? { ...t, format_id: FORMAT_MIGRATE[t.format_id] } : t);
@@ -280,7 +281,7 @@ export function App({ initial = {}, active: tabActive = true }) {
           notify(`Evolution finished: ${j.result.before_win_rate}% → ${j.result.after_win_rate}%`);
         } else if (j.status === 'failed') {
           setStartError(new Error(`The evolution failed: ${j.error}`));
-          setView((v) => (v === 'run' ? 'step5' : v));
+          setView((v) => (v === 'run' ? (j.origin === 'tools' ? 'tools' : 'step5') : v));
         }
       } catch (e) {
         if (e.status === 404) { setJob(null); }
@@ -306,6 +307,32 @@ export function App({ initial = {}, active: tabActive = true }) {
     } catch (e) { setStartError(e); }
     setStarting(false);
   };
+  // Tools tab: evolve a given team (from scratch / gimmick / nemesis) without changing the current team first
+  const startTools = async (t, cfg, nemesis = null) => {
+    setStarting(true); setStartError(null);
+    try {
+      const { quickFill: _qf, ...evoSettings } = settings;
+      const pt = plainTeam(t);
+      const name = nemesis ? `${pt.name || 'Team'} vs ${nemesis.name}` : pt.name;
+      const j = await api.startEvolve({ team: { ...pt, name }, rules: emptyRules(pt.pokemon.length), star: null, ...evoSettings, ...cfg, use_game_plan: true, origin: 'tools', nemesis });
+      setJob(j); setView('run');
+    } catch (e) { setStartError(e); }
+    setStarting(false);
+  };
+  const useToolTeam = (t) => {
+    setFill({ added: [], skip: [] });
+    setTeam({ ...t, format_id: t.format_id || formatId }, true);
+    notify(`"${t.name}" is now your current team`);
+  };
+  const coachOpponent = async (text, name) => {
+    try {
+      const fmt = formatId;
+      const regulation = status?.formats?.[fmt]?.showdown_format || undefined;
+      let mine = '';
+      if (team.pokemon.length) { try { mine = (await api.exportText(plainTeam(team))).text; } catch (e) { mine = ''; } }
+      await sendTeam('coach', { name: team.name || 'My team', format: fmt.startsWith('bss') ? 'singles' : 'doubles', regulation, showdown: mine, from: 'optimizer', opponent: text, opponentName: name });
+    } catch (e) { notify(`Couldn't send to the Coach: ${e.message}`, 'error'); }
+  };
   const act = async (fn) => {
     setActionBusy(true);
     try { setJob(await fn(job.id)); } catch (e) { notify(e.message, 'error'); }
@@ -324,7 +351,7 @@ export function App({ initial = {}, active: tabActive = true }) {
   };
   const applyResult = (r) => {
     const mons = r.best_team_view || r.best_team;
-    setTeam({ ...team, name: `${team.name} (evolved)`, format_id: r.format_id || formatId, pokemon: mons }, true);
+    setTeam({ ...team, name: `${r.team_name || team.name} (evolved)`, format_id: r.format_id || formatId, pokemon: mons }, true);
     notify('The evolved team is now your current team');
     setView('home');
   };
@@ -358,6 +385,8 @@ export function App({ initial = {}, active: tabActive = true }) {
   else if (view === 'result' && result) body = <ResultView result={result} onApply={applyResult} onCopy={(r) => copyShowdown({ ...team, pokemon: r.best_team })}
     onSendCoach={(r) => sendToCoach({ ...team, format_id: r.format_id || formatId, pokemon: r.best_team, game_plan: null }, `${r.team_name || team.name} (evolved)`)} onBack={() => setView('home')}
     onUseMix={useMixedTeam} onCopyText={(t) => { try { navigator.clipboard.writeText(t).then(() => notify('Copied for Showdown'), () => setCopyText(t)); } catch (e) { setCopyText(t); } }} initialApplied={initial.applied} />;
+  else if (view === 'tools') body = <ToolsTab team={team} formatId={formatId} settings={settings} onEvolve={startTools} onUseTeam={useToolTeam} startBusy={starting} startError={startError}
+    onSendCoach={(t) => sendToCoach({ ...t, format_id: t.format_id || formatId }, t.name)} onCoachOpp={coachOpponent} />;
   else if (view === 'builder') body = <TeamBuilder team={team} setTeam={(t) => setTeam(t)} formatId={formatId} onImport={() => setImportOpen(true)} onExport={() => copyShowdown(team)} />;
   else if (view === 'analysis') {
     body = (

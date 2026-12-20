@@ -21,6 +21,8 @@ import { synergyModel } from './lib/synergy.js';
 import { validateTeam } from './lib/changes.js';
 import { teamFromSpeciesList } from './lib/speciesFill.js';
 import { looksLikeSpeciesList } from '../shared/speciesList';
+import { STYLES, buildFromScratch, findGimmick, gimmickTeam, teamVariants } from './lib/labs.js';
+import { scoutUser, scoutedTeamText, sampleDay, trendTable, dayOf, addDays, TRENDS_FORMAT } from './lib/scout.js';
 
 export class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const err = (status, msg) => new HttpError(status, msg);
@@ -79,10 +81,11 @@ async function needUsage(fmt) {
   return dex;
 }
 function team422(t) { try { return normalizeTeam(t); } catch (e) { throw err(e.status || 422, e.message); } }
+const isMegaStoneFor = (dex, m) => !!(m.item && (dex.items[toId(m.item)] || {}).megaStone && (dex.items[toId(m.item)] || {}).megaEvolves === dex.baseSpecies(m.species));
 const monToSet = (m) => ({ species: m.species, item: m.item || '', ability: m.ability || '', nature: m.nature || 'Serious', moves: [...(m.moves || [])], sp: { ...(m.sp || {}) } });
 
 // ------------------------------------------------------------------ storage (IndexedDB, collections opt_*)
-const C = { runs: 'opt_runs', checkpoint: 'opt_checkpoint', decisions: 'opt_decisions', sessions: 'opt_play_sessions', settings: 'opt_settings' };
+const C = { runs: 'opt_runs', checkpoint: 'opt_checkpoint', decisions: 'opt_decisions', sessions: 'opt_play_sessions', settings: 'opt_settings', trends: 'opt_trends' };
 const storage = {
   async saveRun(result, summary) { await db.put(C.runs, result.id, { summary, result }); },
   async listRuns() { return sortBy((await db.values(C.runs)).map((r) => r.summary), (s) => -(s.created_at || 0)); },
@@ -136,7 +139,7 @@ class Job {
     const r = this.req;
     return { id: this.id, status: this.status, error: this.error, created_at: this.created_at, team_name: r.team.name, format_id: r.team.format_id,
       settings: { generations: r.generations, population_size: r.population_size, battles_per_eval: r.battles_per_eval, ai_plays_like_me: r.ai_plays_like_me, opponents_like_me: r.opponents_like_me, niche: r.niche || 0, variety: r.variety || 'meta' },
-      progress: this.progress, result: this.result };
+      progress: this.progress, result: this.result, origin: this.origin || null, nemesis: this.nemesis ? { name: this.nemesis.name, keep_meta: this.nemesis.keep_meta, mode: this.nemesis.mode } : null };
   }
 }
 const activeJob = () => [...S.jobs.values()].find((j) => ACTIVE.includes(j.status)) || null;
@@ -175,9 +178,10 @@ async function runJob(job, rules) {
     }
     const checkpointBase = { id: job.id, created_at: job.created_at, team_name: req.team.name, format_id: req.team.format_id, original_team: original,
       settings: job.view().settings, game_plan: plan, star: req.star };
-    const evo = new Evolution({ dex, pool: getPool(), fmt: req.team.format_id, original, rules, star: req.star, generations: req.generations,
+    const nem = job.nemesis || null;
+    const evo = new Evolution({ dex, pool: getPool(), fmt: req.team.format_id, original, rules, star: req.star, generations: req.generations, opponents: nem ? nem.opponents : null,
       population_size: req.population_size, battles_per_eval: req.battles_per_eval, elite_count: req.elite_count, seed: req.seed,
-      gate: job.gate, stopRequested: () => job.stopFlag, report, onTeam: hooks.onTeam || null, style_mine: styleMine, style_opp: styleOpp, game_plan: plan, species_picker: req.species_picker || 'usage', niche: req.niche || 0, variety: req.variety || 'meta', tier_check: 2, set_sanity: req.set_sanity !== false,
+      gate: job.gate, stopRequested: () => job.stopFlag, report, onTeam: hooks.onTeam || null, style_mine: styleMine, style_opp: styleOpp, game_plan: plan, species_picker: req.species_picker || 'usage', niche: req.niche || 0, variety: nem ? 'meta' : (req.variety || 'meta'), tier_check: nem ? 0 : 2, set_sanity: req.set_sanity !== false,
       onGeneration: async (cp) => {
         try {
           await db.put(C.checkpoint, job.id, { ...checkpointBase, generation: cp.generation, best_team: cp.best_team, history: cp.history, log: cp.log,
@@ -186,6 +190,17 @@ async function runJob(job, rules) {
       } });
     job.evo = evo;
     const result = await evo.run();
+    if (nem && !job.stopFlag) {
+      // honest before/after: the exact team that beat you (more battles, same seeds for both teams) and the meta (8 teams)
+      report({ ...job.progress, phase: 'finishing', message: 'Checking the result against the team that beat you and the meta' });
+      try {
+        const fmt = req.team.format_id;
+        const vt = await versusOpps(dex, fmt, [original, result.best_team], [{ name: nem.name, pokemon: nem.pokemon }], 40, plan);
+        const vm = await versus(dex, fmt, [original, result.best_team], 6, null, null, plan, null, 'meta');
+        result.nemesis = { name: nem.name, pokemon: nem.pokemon.map((m) => ({ species: m.species, sprite: spriteUrl(m.species) })), mode: nem.mode, keep_meta: !!nem.keep_meta,
+          vs_team: { before: vt[0].win_rate, after: vt[1].win_rate, games: vt[0].games }, vs_meta: { before: vm[0].win_rate, after: vm[1].win_rate, games: vm[0].games } };
+      } catch (e) { result.nemesis = { name: nem.name, error: String(e.message || e) }; }
+    }
     Object.assign(result, { id: job.id, created_at: job.created_at, team_name: req.team.name, format_id: req.team.format_id,
       status: result.stopped_early ? 'stopped' : 'completed', settings: job.view().settings });
     result.best_team_view = monsView(dex, result.best_team, req.team.format_id);
@@ -345,6 +360,33 @@ async function versus(dex, fmt, teams, n, styleMine = null, styleOpp = null, pla
     return { win_rate: metaOnly ? (totalN ? pyRound(100 * totalW / totalN, 1) : null) : tr.weighted, games: totalN, matchups: rows, support_usage: supportUsage(allR),
       variety: g.variety, per_tier: tr.tiers, worst: rows.filter((r) => r.games >= 2).sort((a, b) => a.win_rate - b.win_rate).slice(0, 5).map((r) => ({ name: r.name, tier: r.tier, win_rate: r.win_rate, games: r.games })),
       plan_stats: plans[ti] ? planStats(allR, plans[ti]) : null };
+  });
+}
+
+/** Each team vs a custom opponent list, n battles per opponent (shared seeds, so the teams are compared fairly). */
+async function versusOpps(dex, fmt, teams, opps, n, plan = null, onProgress = null) {
+  const specs = []; const owners = [];
+  teams.forEach((team, ti) => {
+    const pl = plan && ((plan.rules || []).length || (plan.leads || []).length) ? validatePlan(dex, team, plan, fmt) : null;
+    const bp = pl ? battlePlan(pl, dex) : null; const preq = pl ? orderRequirements(pl, team, dex) : null;
+    opps.forEach((o, oi) => {
+      for (let k = 0; k < n; k++) {
+        const seed = 104729 * (k + 1) + 31 * oi; const variant = seed % 5;
+        const spec = { a: team, b: o.pokemon, format: fmt, seed, orderA: chooseOrder(dex, team, o.pokemon, fmt, null, variant, null, preq), orderB: chooseOrder(dex, o.pokemon, team, fmt, null, variant), log: false };
+        if (bp) spec.planA = bp;
+        specs.push(spec); owners.push([ti, oi]);
+      }
+    });
+  });
+  const results = await getPool().run(specs, null, onProgress);
+  return teams.map((_, ti) => {
+    const per = opps.map((o, oi) => {
+      const ok = results.filter((r, j) => owners[j][0] === ti && owners[j][1] === oi && !r.error);
+      const w = ok.reduce((a, r) => a + (r.winner === 1 ? 1 : r.winner === 0 ? 0.5 : 0), 0);
+      return { name: o.name, games: ok.length, win_rate: ok.length ? pyRound(100 * w / ok.length, 1) : null, wins: w };
+    });
+    const g = per.reduce((a, r) => a + r.games, 0); const w = per.reduce((a, r) => a + r.wins, 0);
+    return { win_rate: g ? pyRound(100 * w / g, 1) : null, games: g, per_opponent: per };
   });
 }
 
@@ -730,6 +772,157 @@ export const backend = {
         nature_options: Object.entries(NATURES).map(([n, v]) => ({ name: n, plus: v[0], minus: v[1] })) };
     }) };
   },
+  // ---------------------------------------------------------------- Tools tab (Dec 20, 2026)
+  async labsStyles() { return { styles: Object.entries(STYLES).map(([id, v]) => ({ id, label: v.label, blurb: v.blurb })) }; },
+  /** Team from scratch: a legal starting team for a style (no battles yet; evolution does the testing). */
+  async scratchBuild(style, formatId = DEFAULT_FORMAT, text = '', variant = 0) {
+    const fmt = fmtOf(formatId); const dex = await needUsage(fmt);
+    const r = buildFromScratch(dex, fmt, style, { text, variant: Number(variant) || 0 });
+    if (r.error) throw err(400, r.error);
+    const view = teamView(dex, { ...r.team, pokemon: r.team.pokemon.map(monToSet) });
+    view.game_plan = r.team.game_plan || null;
+    return { team: view, core: r.core, added: r.added, plan_text: r.plan_text, errors: r.errors, notes: r.notes || [] };
+  },
+  /** Gimmick finder, step 1 (instant): who can do the combo, from the Champions learnsets/abilities. */
+  async gimmickFind(text, formatId = DEFAULT_FORMAT) {
+    const fmt = fmtOf(formatId); const dex = await needUsage(fmt);
+    const f = findGimmick(dex, fmt, text || '');
+    const sp = (k) => ({ key: k, species: k, sprite: spriteUrl(k), usage: pyRound(Number(dex.usageEntry(dex.isMega(k) ? dex.baseSpecies(k) : k, fmt).usage_pct || 0), 1) });
+    return { parts: f.parts, unknown: f.unknown, error: f.error || null, template: f.template || null,
+      roles: f.roles.map((r) => ({ label: r.label, count: r.count, pokemon: r.keys.map(sp) })),
+      pairs: f.pairs.slice(0, 12).map((p, i) => ({ index: i, a: sp(p.a), b: p.b ? sp(p.b) : null })) };
+  },
+  /** Gimmick finder, step 2: battle-test the chosen pairings vs the 8 meta teams, with and without the auto game plan. Progress: labProgress(). */
+  async gimmickTest(text, formatId = DEFAULT_FORMAT, pairIdx = [0, 1, 2], per = 3) {
+    const fmt = fmtOf(formatId); const dex = await needUsage(fmt);
+    const f = findGimmick(dex, fmt, text || '');
+    if (f.error) throw err(400, f.error);
+    const pick = (pairIdx || []).map((i) => f.pairs[i]).filter(Boolean).slice(0, 4);
+    if (!pick.length) throw err(400, 'Nobody legal can do that combo, so there is nothing to test.');
+    per = Math.max(1, Math.min(10, Number(per) || 3));
+    const nMeta = Math.max(1, buildMetaTeams(dex, fmt).length);
+    S.labProgress = { done: 0, total: pick.length * 2 * per * nMeta, running: true, step: 'Battling the meta teams' };
+    const out = [];
+    try {
+      for (const p of pick) {
+        const g = gimmickTeam(dex, fmt, f, p);
+        const mons = g.team.pokemon.map(monFromSet);
+        const plan = g.team.game_plan;
+        const withPlan = (await versus(dex, fmt, [mons], per, null, null, plan, (k) => { S.labProgress.done += k; }, 'meta'))[0];
+        const free = (await versus(dex, fmt, [mons], per, null, null, null, (k) => { S.labProgress.done += k; }, 'meta'))[0];
+        const ps = withPlan.plan_stats || {};
+        const view = teamView(dex, { name: `${dex.speciesName(dex.baseSpecies(p.a))}${p.b ? ` + ${dex.speciesName(dex.baseSpecies(p.b))}` : ''} gimmick`, format_id: fmt, pokemon: mons.map(monToSet) });
+        view.game_plan = plan;
+        out.push({ a: p.a, b: p.b, team: view, plan_text: g.plan_text, errors: g.errors, games: withPlan.games,
+          win_rate: withPlan.win_rate, win_rate_free: free.win_rate, executed_pct: ps.executed_pct ?? null,
+          win_rate_executed: ps.win_rate_executed ?? null, win_rate_not_executed: ps.win_rate_not_executed ?? null,
+          rules: (ps.rules || []).map((r) => ({ label: r.label, landed_pct: r.landed_pct ?? null, applicable: r.applicable ?? null })) });
+      }
+    } finally { S.labProgress = { ...S.labProgress, running: false }; }
+    return { results: sortBy(out, (r) => -(r.win_rate ?? -1)), per_meta_team: per, meta_teams: nMeta };
+  },
+  async labProgress() { return S.labProgress || { done: 0, total: 0, running: false }; },
+  /** Counter my nemesis, step 1: read the pasted team and make a few realistic variants of it (other common sets). */
+  async nemesisPrep(text, formatId = DEFAULT_FORMAT, name = 'The team that beat you') {
+    const fmt = fmtOf(formatId); const dex = await needUsage(fmt);
+    const r = await backend.importText(text, fmt, name);
+    const mons = r.team.pokemon.map(monFromSet);
+    if (mons.length < 4) throw err(400, 'Paste at least 4 Pokémon of the team that beat you.');
+    const variants = teamVariants(dex, fmt, mons, 3, 7);
+    return { team: r.team, warnings: r.warnings || [], guessed: r.guessed || null,
+      variants: variants.map((v) => teamView(dex, { name: 'variant', format_id: fmt, pokemon: v.map(monToSet) }).pokemon) };
+  },
+  /** Counter my nemesis option B: find the best starting team vs the nemesis among the meta + gauntlet teams (+ yours). Progress: labProgress(). */
+  async nemesisScreen(nemesis, formatId = DEFAULT_FORMAT, mine = null, per = 3) {
+    const fmt = fmtOf(formatId); const dex = await needUsage(fmt);
+    const nem = team422({ name: 'n', format_id: fmt, pokemon: nemesis.pokemon }).pokemon.map(monFromSet);
+    const vars = (nemesis.variants && nemesis.variants.length ? nemesis.variants.map((v) => team422({ name: 'v', format_id: fmt, pokemon: v }).pokemon.map(monFromSet)) : teamVariants(dex, fmt, nem, 3, 7)).slice(0, 3);
+    const opps = [{ name: 'nemesis', pokemon: nem }, { name: 'nemesis', pokemon: nem }, ...vars.map((v, i) => ({ name: `variant ${i + 1}`, pokemon: v }))];
+    const g = buildGauntlet(dex, fmt, { variety: 'balanced', seed: 2026 });
+    const cands = g.teams.map((t) => ({ name: t.name, tier: t.tier, pokemon: t.pokemon }));
+    if (mine && (mine.pokemon || []).length >= 4) cands.unshift({ name: 'Your current team', tier: 'yours', pokemon: team422(mine).pokemon.map(monFromSet) });
+    per = Math.max(1, Math.min(6, Number(per) || 2));
+    S.labProgress = { done: 0, total: cands.length * opps.length * per, running: true, step: 'Trying starting teams against it' };
+    let res;
+    try { res = await versusOpps(dex, fmt, cands.map((c) => c.pokemon), opps, per, null, (k) => { S.labProgress.done += k; }); } finally { S.labProgress = { ...S.labProgress, running: false }; }
+    const rows = cands.map((c, i) => ({ name: c.name, tier: c.tier, win_rate: res[i].win_rate, games: res[i].games,
+      vs_exact: pyRound((res[i].per_opponent[0].wins + res[i].per_opponent[1].wins) * 100 / Math.max(1, res[i].per_opponent[0].games + res[i].per_opponent[1].games), 1),
+      team: teamView(dex, { name: c.name, format_id: fmt, pokemon: c.pokemon.map(monToSet) }) }));
+    return { results: sortBy(rows, (r) => -(r.win_rate ?? -1)).slice(0, 8), games_each: rows.length ? rows[0].games : 0, tried: rows.length };
+  },
+  /** Opponent scouting: a player's recent public Champions replays. */
+  async scout(user, opts = {}) {
+    const dex = await needData().catch(() => null);
+    S.labProgress = { done: 0, total: 0, running: true, step: 'Searching replays' };
+    try {
+      const r = await scoutUser(user, { maxReplays: Math.max(5, Math.min(50, opts.maxReplays || 30)), fetchFn: opts.fetchFn, onProgress: (p) => { S.labProgress = { ...S.labProgress, ...p, running: true }; } });
+      r.teams.forEach((t) => { t.showdown = scoutedTeamText(t, dex); t.sprites = t.team.map((sp) => ({ species: sp, sprite: spriteUrl(sp) })); });
+      return r;
+    } finally { S.labProgress = { ...S.labProgress, running: false }; }
+  },
+  /**
+   * Meta trends, day by day (Reg M-D): the built-in backfill (public/data/trends) + days sampled in this browser
+   * (saved in IndexedDB). fetchMissing: sample the days not covered yet (up to maxDays), including today so far.
+   */
+  async trends(opts = {}) {
+    const fetchFn = opts.fetchFn || ((u) => fetch(u, { credentials: 'omit' }));
+    let built = { days: [] };
+    try {
+      const base = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.BASE_URL) || '/';
+      const r = await (opts.builtInFetch || fetch)(`${base}data/trends/regmd-daily.json`);
+      if (r.ok) built = await r.json();
+    } catch { /* offline: only the saved days */ }
+    const saved = new Map();
+    try { for (const d of await db.values(C.trends)) saved.set(d.day, d); } catch { /* */ }
+    const days = new Map(built.days.map((d) => [d.day, { ...d, source: 'built-in' }]));
+    for (const [k, d] of saved) if (!days.has(k) || d.complete || !(days.get(k).complete)) days.set(k, { ...d, source: 'this device' });
+    const today = dayOf(Date.now() / 1000);
+    const errors = [];
+    if (opts.fetchMissing) {
+      const want = [];
+      const first = built.days.length ? built.days[0].day : addDays(today, -7);
+      for (let d = first; d <= today; d = addDays(d, 1)) { const have = days.get(d); if (!have || !have.complete) want.push(d); }
+      const list = want.slice(-(opts.maxDays || 4));
+      S.labProgress = { done: 0, total: list.length, running: true, step: 'Reading today\'s replays' };
+      try {
+        for (const d of list) {
+          try {
+            const r = await sampleDay(d, { format: TRENDS_FORMAT, perDay: opts.perDay || 60, fetchFn });
+            const { ids, ...rest } = r;
+            if (r.replays) { days.set(d, { ...rest, source: 'this device' }); try { await db.put(C.trends, d, rest); } catch { /* */ } }
+          } catch (e) { errors.push(`${d}: ${e.message || e}`); if (e.rateLimited) break; }
+          S.labProgress.done++;
+        }
+      } finally { S.labProgress = { ...S.labProgress, running: false }; }
+    }
+    const t = trendTable([...days.values()], { window: opts.window || 3 });
+    t.days = t.days.map((d) => ({ ...d, source: (days.get(d.day) || {}).source || null }));
+    const missing = []; if (t.days.length) for (let d = t.days[0].day; d <= today; d = addDays(d, 1)) if (!days.has(d)) missing.push(d);
+    return { ...t, built_at: built.built_at || null, today, missing, errors, sprites: Object.fromEntries(t.overall.slice(0, 80).map((x) => [x.species, spriteUrl(x.species)])) };
+  },
+  /** Team card: dex numbers for the sprites (PokeAPI art allows canvas use) + the latest real measured win rate of exactly this team, if any. */
+  async teamCard(team) {
+    const dex = await needData(); const t = team422(team);
+    const mons = t.pokemon.map((m) => {
+      const p = dex.getPokemon(m.species) || {}; const base = dex.getPokemon(dex.baseSpecies(m.species)) || {};
+      return { species: dex.speciesName(m.species), item: m.item || '', ability: m.ability || '', moves: m.moves || [], num: p.num ?? base.num ?? null, base_num: base.num ?? null, types: p.types || [],
+        mega: isMegaStoneFor(dex, m) };
+    });
+    const key = (arr) => arr.map((m) => `${toId(m.species)}@${toId(m.item || '')}`).sort().join('|');
+    const want = key(t.pokemon);
+    let measured = null;
+    try {
+      for (const r of await storage.listRuns()) {
+        if (measured) break;
+        const full = await storage.getRun(r.id);
+        if (!full || full.partial) continue;
+        if (full.nemesis) continue; // trained vs one team: its headline isn't a meta win rate
+        if (key(full.best_team || []) === want) measured = { win_rate: full.after_win_rate, games: full.validation_games, at: full.created_at, what: 'vs the meta in an evolution test' };
+        else if (key(full.original_team || []) === want) measured = { win_rate: full.before_win_rate, games: full.validation_games, at: full.created_at, what: 'vs the meta in an evolution test' };
+      }
+    } catch { /* no runs */ }
+    return { name: t.name, format: (FORMATS[fmtOf(t.format_id)] || {}).name || t.format_id, pokemon: mons, measured };
+  },
   async startEvolve(body) {
     const t = team422(body.team);
     await needUsage(fmtOf(t.format_id));
@@ -741,6 +934,18 @@ export const backend = {
     getPool();
     if (activeJob()) throw err(409, 'An evolution is already running. Stop it or wait for it to finish first.');
     const job = new Job(req);
+    if (body.nemesis && (body.nemesis.pokemon || []).length) {
+      const fmt = fmtOf(t.format_id); const dex = S.dex;
+      const nemMons = team422({ name: body.nemesis.name || 'Nemesis', format_id: fmt, pokemon: body.nemesis.pokemon }).pokemon.map(monFromSet);
+      const variants = (body.nemesis.variants && body.nemesis.variants.length ? body.nemesis.variants.map((v) => team422({ name: 'v', format_id: fmt, pokemon: v }).pokemon.map(monFromSet)) : teamVariants(dex, fmt, nemMons, 3, 7));
+      const name = body.nemesis.name || 'The team that beat you';
+      const opponents = [];
+      for (let k = 0; k < 4; k++) opponents.push({ name, pokemon: nemMons, tier: 'nemesis' });
+      variants.slice(0, 3).forEach((v, i) => opponents.push({ name: `${name} (variant ${i + 1})`, pokemon: v, tier: 'nemesis' }));
+      if (body.nemesis.keep_meta) for (const mt of buildMetaTeams(dex, fmt)) opponents.push({ ...mt, tier: 'meta' });
+      job.nemesis = { name, pokemon: nemMons, opponents, keep_meta: !!body.nemesis.keep_meta, mode: body.nemesis.mode || 'tweak' };
+    }
+    job.origin = body.origin || null;
     S.jobs.set(job.id, job);
     job.promise = runJob(job, rules);
     return job.view();

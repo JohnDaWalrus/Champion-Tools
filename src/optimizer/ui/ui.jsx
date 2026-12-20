@@ -160,9 +160,9 @@ export function Button({ children, onClick, kind = 'primary', disabled, classNam
   );
 }
 
-export function Card({ children, className = '', title, right }) {
+export function Card({ children, className = '', title, right, ...rest }) {
   return (
-    <div className={`rounded-3xl bg-white/90 border border-lav-100 shadow-sm p-5 ${className}`}>
+    <div className={`rounded-3xl bg-white/90 border border-lav-100 shadow-sm p-5 ${className}`} {...rest}>
       {title && <div className="flex items-center justify-between gap-2 mb-3"><h3 className="font-bold text-lav-950">{title}</h3>{right}</div>}
       {children}
     </div>
